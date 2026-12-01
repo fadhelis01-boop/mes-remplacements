@@ -1,9 +1,9 @@
 {
   "name": "Mes remplacements",
   "short_name": "Remplacements",
-  "description": "Noter ses heures et jours de remplacement, avec totaux par mois.",
+  "description": "Voir son prochain remplacement et noter ses heures, avec totaux par mois.",
   "lang": "fr",
-  "start_url": "./#saisir",
+  "start_url": "./#planning",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",

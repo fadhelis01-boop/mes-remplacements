@@ -2,18 +2,18 @@
 (function () {
   "use strict";
   // Page ou moteurs gardés en cache par une ancienne version : on recharge d'abord les bons fichiers
-  if (!window.Core || window.Core.MOTEUR !== "2.2.0" || !window.Paie || !window.Paie.aFaire || !window.Coffre || !window.Guide) {
+  if (!window.Core || window.Core.MOTEUR !== "2.3.0" || !window.Paie || !window.Paie.aFaire || !window.Coffre || !window.Guide || !window.Planning) {
     if (window.__relance) return;
     window.__relance = true;
-    ["core.js", "paie.js", "coffre.js", "guide.js", "app.js"].reduce((p, f) => p.then(() => new Promise((ok, non) => {
-      const el = document.createElement("script"); el.src = f + "?v=2.2.0"; el.onload = ok; el.onerror = non; document.body.appendChild(el);
+    ["core.js", "paie.js", "coffre.js", "guide.js", "planning.js", "app.js"].reduce((p, f) => p.then(() => new Promise((ok, non) => {
+      const el = document.createElement("script"); el.src = f + "?v=2.3.0"; el.onload = ok; el.onerror = non; document.body.appendChild(el);
     })), Promise.resolve()).catch(() => { document.querySelector("#vue").textContent = "Mise à jour incomplète. Vérifiez la connexion, puis rouvrez l'appli."; });
     return;
   }
-  const C = window.Core, Paie = window.Paie, Coffre = window.Coffre, Guide = window.Guide;
+  const C = window.Core, Paie = window.Paie, Coffre = window.Coffre, Guide = window.Guide, Planning = window.Planning;
   const calculer = (st) => Paie.ajuster(st, C.calculer(st));
   const KEY = "suivi-remplacements.v1";
-  const VERSION = "2.2.0";
+  const VERSION = "2.3.0";
   const $ = (s, r) => (r || document).querySelector(s);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -159,7 +159,7 @@
 
   // ------------------------------------------------------------ état de l'écran
   const now = C.todayIso();
-  const ui = { vue: "saisir", moisMode: "mois", filtre: "tout", recherche: "", ouverts: {}, defile: {}, derniere: null,
+  const ui = { vue: "planning", semaines: 4, moisMode: "mois", filtre: "tout", recherche: "", ouverts: {}, defile: {}, derniere: null,
     paie: +now.slice(8) <= 15 ? Paie.decaler(now.slice(0, 7), -1) : now.slice(0, 7), // jusqu'au 15, on déclare le mois précédent
     // Synthèse et Paie affichent toujours le même mois
     get y() { return +this.paie.slice(0, 4); }, set y(v) { this.paie = `${v}-${this.paie.slice(5)}`; },
@@ -168,9 +168,10 @@
 
   function nouveauBrouillon(date) {
     const t = C.todayIso(), d = date === "" ? "" : date || t, p = state.prefs || {};
+    const debut = p.debut || "", fin = p.fin || "", mode = p.mode || "horaires";
     return {
-      id: null, auto: date == null, date: d, lieu: p.lieu || "", personne: "", motif: "", statut: d > t ? "Prévu" : "Effectué", statutTouche: false,
-      mode: p.mode || "horaires", debut: p.debut || "", fin: p.fin || "", pause: p.pause != null ? p.pause : 0, pauseAutre: false,
+      id: null, aConfirmer: false, auto: date == null, date: d, lieu: p.lieu || "", personne: "", motif: "", statut: Planning.statutAuto({ mode, debut, fin }, d), statutTouche: false,
+      mode, debut, fin, pause: p.pause != null ? p.pause : 0, pauseAutre: false,
       heures: "", jours: p.mode === "jour" ? 1 : null, km: "", frais: "", taux: "", paye: false, datePaie: "", commentaire: "",
       repeter: false, au: "", joursSem: [true, true, true, true, true, false, false], feries: true, sauterIndispo: true, details: false, contratId: "",
     };
@@ -180,7 +181,7 @@
       ...nouveauBrouillon(e.date), id: e.id, lieu: e.lieu || "", personne: e.personne || "", motif: e.motif || "", statut: e.statut, statutTouche: true,
       mode: e.mode, debut: e.debut || "", fin: e.fin || "", pause: e.pause || 0, pauseAutre: ![0, 15, 30, 45, 60].includes(+e.pause || 0),
       heures: e.mode === "heures" ? numTxt(e.heures) : "", jours: e.jours == null ? null : e.jours, km: numTxt(e.km), frais: numTxt(e.frais),
-      taux: numTxt(e.taux), paye: !!e.paye, datePaie: e.datePaie || "", commentaire: e.commentaire || "", createdAt: e.createdAt, contratId: e.contratId || "", vu: e.updatedAt || 0,
+      taux: numTxt(e.taux), paye: !!e.paye, datePaie: e.datePaie || "", commentaire: e.commentaire || "", createdAt: e.createdAt, contratId: e.contratId || "", aConfirmer: !!e.aConfirmer, vu: e.updatedAt || 0,
       details: !!(e.personne || e.motif || e.km || e.frais || e.taux || e.paye || e.commentaire),
     };
   }
@@ -258,8 +259,10 @@
 
   function entreeDepuis(d, date, id) {
     const t = Date.now();
+    // sans choix de votre part, chaque jour d'une période reçoit son propre statut
+    const statut = d.id || d.statutTouche ? d.statut : Planning.statutAuto(d, date);
     return {
-      id: id || uid(), date, lieu: d.lieu.trim(), personne: d.personne.trim(), motif: d.motif.trim(), statut: d.statut, mode: d.mode,
+      id: id || uid(), date, lieu: d.lieu.trim(), personne: d.personne.trim(), motif: d.motif.trim(), statut, aConfirmer: statut === "Prévu" && !!d.aConfirmer, mode: d.mode,
       debut: d.mode === "horaires" ? d.debut : "", fin: d.mode === "horaires" ? d.fin : "", pause: d.mode === "horaires" ? (d.pause === "" ? 0 : parseNum(d.pause)) : 0,
       heures: d.mode === "heures" ? C.parseDuree(d.heures) : "", jours: d.mode === "jour" ? d.jours : d.jours,
       km: parseNum(d.km), frais: parseNum(d.frais), taux: parseNum(d.taux), paye: !!d.paye,
@@ -303,9 +306,9 @@
       if (apres !== "[]" && apres !== ec(state.entries)) alertes.set(`Écart avec votre déclaration ${Paie.deMois(mk)} : il faudra la faire corriger.`, 1);
     }
     const premier = res[0];
-    const jours = res.reduce((t, r) => t + (draft.statut === "Prévu" ? (r.joursPrevus || 0) : r.jours), 0);
+    const jours = res.reduce((t, r) => t + (r.e.statut === "Prévu" ? (r.joursPrevus || 0) : r.jours), 0), prevus = temps.filter((e) => e.statut === "Prévu").length;
     return {
-      dates, deja, bloq, premier, calc,
+      dates, deja, bloq, premier, calc, prevus,
       alertes: [...alertes.entries()].map(([a, n]) => (dates.length > 1 && n > 1 ? `${a} (${n} dates)` : a)),
       heures: res.reduce((t, r) => t + r.m.dur, 0), nuit: res.reduce((t, r) => t + r.m.nuit, 0),
       jours, montant: C.arrondi(res.reduce((t, r) => t + r.montant, 0)), frais: C.arrondi(res.reduce((t, r) => t + r.frais, 0)),
@@ -325,7 +328,7 @@
   const ico = (n, cls) => `<svg class="ico ${cls || ""}" viewBox="0 0 24 24" aria-hidden="true">${ICO[n]}</svg>`;
 
   // ------------------------------------------------------------ rendu général
-  const TITRES = { saisir: "Saisir", journal: "Journal", mois: "Synthèse", paie: "Ma fin de mois", reglages: "Réglages", aide: "Aide", afaire: "À faire" };
+  const TITRES = { planning: "Planning", saisir: "Saisir", journal: "Journal", mois: "Synthèse", paie: "Ma fin de mois", reglages: "Réglages", aide: "Aide", afaire: "À faire" };
   // Retrouver le même bouton ou champ après un nouvel affichage
   function signature(el) {
     if (!el || !el.matches || el === document.body) return null;
@@ -361,9 +364,10 @@
   function afficher() {
     vueAffichee = ui.vue;
     $("#titre").textContent = draft.id && ui.vue === "saisir" ? "Modifier" : TITRES[ui.vue];
+    $("#btn-reglages").setAttribute("aria-current", ui.vue === "reglages" ? "page" : "false");
     document.querySelectorAll(".nav button").forEach((b) => b.setAttribute("aria-current", b.dataset.vue === ui.vue ? "page" : "false"));
     const v = $("#vue");
-    v.innerHTML = { saisir: vueSaisir, journal: vueJournal, mois: vueMois, paie: vuePaie, reglages: vueReglages, aide: vueAide, afaire: vueAFaire }[ui.vue]();
+    v.innerHTML = { planning: vuePlanning, saisir: vueSaisir, journal: vueJournal, mois: vueMois, paie: vuePaie, reglages: vueReglages, aide: vueAide, afaire: vueAFaire }[ui.vue]();
     if (ui.vue === "saisir") majApercu();
     renderBandeau();
   }
@@ -387,6 +391,11 @@
   }
   const boutonFaire = (x) => (x.type === "sauvegarde" ? ["sauvegarder", ""] : ["voirPaie", x.mk]);
   const echeance = (x) => (!x.echeance ? "" : x.type === "actualisation" ? `Au plus tard le ${C.dateCourte(x.echeance)}` : x.retard ? `En retard : échéance avant le ${C.dateCourte(x.echeance)}` : `Avant le ${C.dateCourte(x.echeance)}`);
+  function rappelUrgent() {
+    const l = aFaire().liste, x = l[0]; if (!x) return "";
+    const [act, v] = boutonFaire(x), e = echeance(x);
+    return `<div class="bandeau ${x.retard || x.type === "ecart" ? "rouge" : ""}">${esc(x.texte)}.${e ? ` ${e}.` : ""} <button class="lien" data-act="${act}" data-val="${v}">${act === "sauvegarder" ? "Sauvegarder" : "Voir"}</button>${l.length > 1 ? ` <button class="lien" data-act="aller" data-val="afaire">Tout voir (${l.length})</button>` : ""}</div>`;
+  }
   function renderBandeau() {
     if (verrouille) return;
     const b = $("#bandeau"); const msgs = [];
@@ -397,10 +406,9 @@
     if (avisConflit) msgs.push(`<div class="bandeau">Un même élément a été modifié dans deux fenêtres : vérifiez vos dernières modifications. Évitez de garder l'appli ouverte deux fois. <button class="lien" data-act="conflitVu">Compris</button></div>`);
     for (const o of orphelins.slice(0, 2))
       msgs.push(`<div class="bandeau">Saisie non enregistrée du ${new Date(o.maj).toLocaleString("fr-FR", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })} : ${esc(o.draft ? nomSaisie(o.draft) : o.fenetre.titre)}. <button class="lien" data-act="reprendreSaisie" data-val="${esc(o.k)}">Reprendre</button> <button class="lien" data-act="jeterSaisie" data-val="${esc(o.k)}">Supprimer</button></div>`);
-    if (ui.vue !== "afaire") { // une seule chose à la fois, la plus urgente ; le reste est dans « À faire »
-      const l = aFaire().liste, x = l[0];
-      if (x && !(ui.vue === "paie" && x.mk === ui.paie)) { const [act, v] = boutonFaire(x), e = echeance(x);
-        msgs.push(`<div class="bandeau ${x.retard || x.type === "ecart" ? "rouge" : ""}">${esc(x.texte)}.${e ? ` ${e}.` : ""} <button class="lien" data-act="${act}" data-val="${v}">${act === "sauvegarder" ? "Sauvegarder" : "Voir"}</button>${l.length > 1 ? ` <button class="lien" data-act="aller" data-val="afaire">Tout voir (${l.length})</button>` : ""}</div>`); }
+    if (ui.vue !== "afaire" && ui.vue !== "planning") { // une seule chose à la fois, la plus urgente ; le reste est dans « À faire »
+      const x = aFaire().liste[0];
+      if (x && !(ui.vue === "paie" && x.mk === ui.paie)) msgs.push(rappelUrgent());
     }
     const html = msgs.join(""); if (b.dataset.html !== html) { b.innerHTML = html; b.dataset.html = html; }
   }
@@ -416,6 +424,112 @@
       <ul><li>le 1er : faire l'actualisation ;</li><li>le 12 : vérifier qu'elle est faite ;</li><li>le 25 : envoyer les justificatifs.</li></ul>
       <button type="button" class="btn sec plein" data-act="agenda">Ajouter à mon calendrier</button>
       <p class="aide">Ouvrez le fichier avec votre calendrier, puis acceptez les 3 rappels. Ils reviendront chaque mois à 9 h. Le fichier ne contient aucune donnée personnelle. Importez-le une seule fois pour éviter les doublons. Vous pourrez supprimer les rappels depuis votre calendrier.</p></section>`;
+  }
+
+  // ------------------------------------------------------------ écran Planning
+  const jourCourt = (d) => `${C.JOURS_COURTS[C.weekday(d) - 1]} ${+d.slice(8)}`;
+  const heuresDe = (x) => (x.plage ? `${C.hm(x.plage.deb)} → ${C.hm(x.plage.fin % 1440)}` : "Heure à préciser");
+  const finLendemain = (x) => (x.plage && x.plage.fin > 1440 ? `fin ${jourCourt(C.addDays(x.date, 1))}` : "");
+  const notesDe = (x) => (x.notes.length ? `<ul class="al">${x.notes.map((t) => `<li><b>À vérifier :</b> ${esc(t)}</li>`).join("")}</ul>` : "");
+  const infosDe = (x) => [x.e.personne && `Remplace ${x.e.personne}`, x.e.motif].filter(Boolean).map(esc).join(" · ");
+  const boutonsConf = (x) => `<div class="u-act"><button type="button" class="chip" data-act="planOk" data-val="${esc(x.e.id)}">C'est confirmé</button><button type="button" class="chip" data-edit="${esc(x.e.id)}">Modifier</button><button type="button" class="chip" data-act="planNon" data-val="${esc(x.e.id)}">Annulé</button></div>`;
+  const resumeDe = (x, today) => `${Planning.quand(x.date, today) ? `${Planning.quand(x.date, today)}, ` : ""}${C.dateLongue(x.date)}, ${x.plage ? `de ${C.hm(x.plage.deb)} à ${C.hm(x.plage.fin % 1440)}${x.plage.fin > 1440 ? " le lendemain" : ""}` : "heure à préciser"}${x.e.lieu ? `, ${esc(x.e.lieu)}` : ""}`;
+  const periode = (c) => (c.du === c.au ? `le ${C.dateCourte(c.du)}` : c.au ? `du ${C.dateCourte(c.du)} au ${C.dateCourte(c.au)}` : `depuis le ${C.dateCourte(c.du)}, sans date de fin`);
+
+  function planHaut(p) {
+    const d = new Date(p.now), x = p.prochain, pe = p.peutEtre;
+    let h = `<p class="aide centre">Nous sommes le ${C.dateLongue(p.today)}, il est ${C.pad(d.getHours())}:${C.pad(d.getMinutes())}.</p>`;
+    for (const c of p.enCours) h += `<section class="prochain encours"><h2>En ce moment</h2><p class="p-heure">Jusqu'à ${C.hm(c.plage.fin % 1440)}</p>
+      <p>${c.fin - p.now > 0 ? `Encore ${Planning.duree(c.fin - p.now)}. ` : ""}Commencé ${c.date === p.today ? "aujourd'hui" : "hier"} à ${C.hm(c.plage.deb)}.</p><p class="p-lieu">${esc(c.e.lieu || "Lieu non noté")}</p>${infosDe(c) ? `<p>${infosDe(c)}</p>` : ""}${c.e.commentaire ? `<p class="p-note">${esc(c.e.commentaire)}</p>` : ""}${notesDe(c)}
+      <button type="button" class="btn sec plein" data-edit="${esc(c.e.id)}">Voir ou modifier</button></section>`;
+    if (x) {
+      const q = Planning.quand(x.date, p.today), dl = Planning.delai(x, p.now, p.today), nuit = Planning.nuitDe(x), fl = finLendemain(x);
+      h += `<section class="prochain"><h2>Prochain remplacement</h2>
+        ${q ? `<p class="p-jour">${q}</p><p class="p-date">${C.dateLongue(x.date)}</p>` : `<p class="p-jour">${C.dateLongue(x.date)}</p>`}
+        ${nuit ? `<p><strong>Attention : ${nuit}</strong></p>` : ""}
+        <p class="p-heure">${heuresDe(x)}${fl ? ` <small>(${fl})</small>` : ""}</p>
+        ${x.phase === "jour" ? "<p>L'heure n'est pas notée. Le travail a peut-être déjà commencé ou est terminé.</p>" : ""}
+        ${[dl, x.duree ? `${C.fmtH(x.duree)} de travail` : "", x.plage && +x.e.pause ? `pause de ${esc(x.e.pause)} min` : ""].filter(Boolean).length ? `<p class="p-delai">${[dl && `<strong>${dl[0].toUpperCase() + dl.slice(1)}</strong>`, x.duree ? `${C.fmtH(x.duree)} de travail` : "", x.plage && +x.e.pause ? `pause de ${esc(x.e.pause)} min` : ""].filter(Boolean).join(" · ")}</p>` : ""}
+        <p class="p-lieu">${esc(x.e.lieu || "Lieu non noté")}</p>
+        ${infosDe(x) ? `<p>${infosDe(x)}</p>` : ""}${x.e.commentaire ? `<p class="p-note">${esc(x.e.commentaire)}</p>` : ""}
+        ${notesDe(x)}
+        <button type="button" class="btn sec plein" data-edit="${esc(x.e.id)}">Voir ou modifier</button>
+        ${p.ensuite ? `<p class="p-ensuite"><strong>Ensuite :</strong> ${resumeDe(p.ensuite, p.today)}.</p>` : `<p class="p-ensuite">Aucun autre remplacement confirmé n'est noté ensuite.</p>`}</section>`;
+    } else h += `<section class="prochain vide-p"><h2>Prochain remplacement</h2><p class="p-jour">${pe.length ? "Rien de confirmé" : p.enCours.length ? "Rien de noté ensuite" : "Rien de noté"}</p>
+      <p>${pe.length ? "Les remplacements ci-dessous sont encore à confirmer." : "Aucun prochain remplacement n'est noté dans l'appli. Vérifiez vos messages et vos contrats avant de conclure que vous êtes libre."}</p>
+      <button type="button" class="btn prim plein" data-act="aller" data-val="saisir">Ajouter un remplacement</button></section>`;
+    if (pe.length) h += `<section class="etat attente"><h2>${x ? "Peut-être avant" : "À confirmer"}</h2>${pe.slice(0, 3).map((c) => `<p>${resumeDe(c, p.today)}.${Planning.nuitDe(c) ? ` <strong>Attention : ${Planning.nuitDe(c)}.</strong>` : ""}</p>${notesDe(c)}${boutonsConf(c)}`).join("<hr>")}${pe.length > 3 ? `<p class="aide">Et ${pe.length - 3} autre(s) dans la liste.</p>` : ""}</section>`;
+    if (p.sansHoraire.length) h += `<section class="etat ${p.avantProchain.length ? "non" : "attente"}"><h2>${p.avantProchain.length ? "Planning peut-être incomplet" : "Horaires à ajouter"}</h2>
+      <p>${p.avantProchain.length ? `Ces contrats n'ont aucun horaire à venir. <strong>Vous travaillez peut-être ${x ? "avant la date affichée" : "bientôt"}.</strong>` : "Ces contrats commencent plus tard et n'ont encore aucun horaire."}</p>
+      ${p.sansHoraire.slice(0, 5).map((c) => `<p><b>${esc(c.lieu)}</b>, ${esc(Paie.libelle(c))}, ${periode(c)}</p><div class="u-act"><button type="button" class="chip" data-act="planContrat" data-val="${esc(c.id)}">Ajouter les horaires</button><button type="button" class="chip" data-act="contrat" data-val="${esc(c.id)}">Voir le contrat</button></div>`).join("")}${p.sansHoraire.length > 5 ? `<p class="aide">Et ${p.sansHoraire.length - 5} autre(s) contrat(s).</p>` : ""}</section>`;
+    const av = p.aValider;
+    if (av.length) h += pli("plan-valider", "Remplacements passés à mettre à jour", `<p class="aide">Indiquez s'ils ont eu lieu. Si les horaires ont changé, touchez « Modifier ».</p>
+      ${av.slice(0, 5).map((c) => `<div class="unite a"><b>${esc(c.e.lieu || "Lieu non noté")}</b><p>${C.dateLongue(c.date)}, ${c.plage ? `${heuresDe(c)}${finLendemain(c) ? ` (${finLendemain(c)})` : ""}` : c.duree ? C.fmtH(c.duree) : "journée"}${c.incertain ? " · n'était pas confirmé" : ""}</p>
+        <div class="u-act"><button type="button" class="chip" data-act="planFait" data-val="${esc(c.e.id)}">Fait comme prévu</button><button type="button" class="chip" data-edit="${esc(c.e.id)}">Modifier</button><button type="button" class="chip" data-act="planNon" data-val="${esc(c.e.id)}">Annulé</button></div></div>`).join("")}
+      ${av.length > 5 ? `<p class="aide">Les ${av.length - 5} autres s'afficheront ensuite.</p>` : ""}`, { info: String(av.length) });
+    return h + rappelUrgent(); // la réponse d'abord, les démarches ensuite
+  }
+  function ligneP(x) {
+    const fini = x.phase === "fini", badge = fini ? (x.e.statut === "Prévu" ? "Terminé, à mettre à jour" : "Effectué") : x.phase === "encours" ? (x.incertain ? "À confirmer" : "En cours") : x.incertain ? "À confirmer" : "";
+    return `<button type="button" class="p-ligne ${x.incertain && !fini ? "incertain" : ""} ${fini ? "fini" : ""}" data-edit="${esc(x.e.id)}"><b>${heuresDe(x)}</b>${finLendemain(x) ? `<small>${finLendemain(x)}</small>` : ""}
+      <span>${esc(x.e.lieu || "Lieu non noté")}${x.duree ? ` · ${C.fmtH(x.duree)}` : ""}</span>${badge || x.notes.length ? `<span class="badges">${badge ? `<span class="badge ${x.incertain && !fini ? "prevu" : fini ? "gris" : "paye"}">${badge}</span>` : ""}${x.notes.map((t) => `<span class="badge alerte">${esc(t)}</span>`).join("")}</span>` : ""}</button>`;
+  }
+  function planBas(p) {
+    const jours = p.jours(7 * ui.semaines - (C.weekday(p.today) - 1)), lundi = C.mondayOf(p.today); // semaines entières, du lundi au dimanche
+    let h = `<h2 class="sous-titre">Planning jour par jour</h2>`;
+    for (let i = 0; i < jours.length;) {
+      const l0 = C.mondayOf(jours[i].date), sem = []; while (i < jours.length && C.mondayOf(jours[i].date) === l0) sem.push(jours[i++]);
+      const n = (C.dayNum(l0) - C.dayNum(lundi)) / 7, av = sem.flatMap((j) => j.creneaux).filter((x) => x.phase !== "fini"), sur = av.filter((x) => !x.incertain), inc = av.length - sur.length, sansH = sur.filter((x) => !x.duree).length;
+      const titre = n === 0 ? "Cette semaine" : n === 1 ? "Semaine prochaine" : `Semaine du ${jourCourt(l0)} ${C.MOIS[+l0.slice(5, 7) - 1].toLowerCase()}`;
+      const somme = sur.reduce((t, x) => t + x.duree, 0);
+      h += `<section class="carte p-sem"><h3>${titre}</h3><p class="aide">${sur.length ? `${sur.length} remplacement${sur.length > 1 ? "s" : ""} ${n === 0 ? "en cours ou à venir" : `prévu${sur.length > 1 ? "s" : ""}`}${somme ? ` · ${C.fmtH(somme)}` : ""}${sansH ? ` · ${sansH} sans durée` : ""}` : n === 0 ? "Aucun autre remplacement certain" : "Aucun remplacement certain"}${inc ? ` · ${inc} à confirmer` : ""}</p>`;
+      let vides = [];
+      const vider = () => {
+        if (!vides.length) return;
+        const a = vides[0], b = vides[vides.length - 1], txt = a.date === b.date ? jourCourt(a.date) : `${jourCourt(a.date)} → ${jourCourt(b.date)}`;
+        h += `<p class="p-vide"><b>${txt}</b> : ${a.indispo ? `indisponible${a.indispo.motif ? ` (${esc(a.indispo.motif)})` : ""}` : a.contrat ? "<strong>contrat noté, horaires à ajouter</strong>" : "rien de noté"}</p>`; vides = [];
+      };
+      const cle = (j) => (j.indispo ? `i${j.indispo.du}` : j.contrat ? `c${j.contrat.id}` : "");
+      for (const j of sem) {
+        const ferie = j.type.type === "Férié";
+        if (!j.creneaux.length && !j.finNuit.length && !j.annules.length && !ferie) { if (vides.length && cle(vides[0]) !== cle(j)) vider(); vides.push(j); continue; }
+        vider();
+        const q = Planning.quand(j.date, p.today);
+        h += `<div class="p-jourbloc"><h4>${q ? `${q}, ` : ""}${C.dateLongue(j.date)}${ferie ? ` <span class="badge fer">${esc(j.type.nom)}</span>` : ""}</h4>
+          ${j.indispo ? `<p class="p-vide">Indisponible${j.indispo.motif ? ` (${esc(j.indispo.motif)})` : ""}</p>` : ""}
+          ${j.finNuit.map((x) => `<p class="p-vide">Fin de nuit à <b>${C.hm(x.plage.fin % 1440)}</b> · ${esc(x.e.lieu || "Lieu non noté")}${x.incertain ? " (à confirmer)" : ""}</p>`).join("")}
+          ${j.creneaux.map(ligneP).join("")}
+          ${j.annules.map((e) => `<p class="p-vide">Annulé : <s>${e.mode === "horaires" && e.debut ? `${esc(e.debut)} → ${esc(e.fin)} · ` : ""}${esc(e.lieu || "Lieu non noté")}</s></p>`).join("")}
+          ${!j.creneaux.length && !j.finNuit.length && !j.indispo ? `<p class="p-vide">${j.contrat ? "<strong>Contrat noté, horaires à ajouter</strong>" : j.annules.length ? "Rien d'autre de noté" : "Rien de noté"}</p>` : ""}</div>`;
+      }
+      vider();
+      h += "</section>";
+    }
+    const loin = jours.length ? p.apres(jours[jours.length - 1].date) : [];
+    if (loin.length) h += `<p class="aide centre">${loin.length} remplacement${loin.length > 1 ? "s" : ""} plus tard. Le premier est ${C.dateLongue(loin[0].date)}${loin[0].incertain ? " (à confirmer)" : ""}.</p>`;
+    h += `<button type="button" class="btn sec plein" data-act="planPlus">Voir 4 semaines de plus</button>
+      <button type="button" class="btn sec plein" data-act="planMois">Voir le calendrier du mois</button>
+      <p class="aide centre">« Rien de noté » ne veut pas forcément dire que vous êtes libre. Le planning utilise vos saisies et l'heure de cet appareil.</p>`;
+    return h;
+  }
+  function vuePlanning() {
+    const p = Planning.construire(state);
+    return `<div id="plan-haut">${planHaut(p)}</div><div id="plan-bas">${planBas(p)}</div>`;
+  }
+  // L'heure avance : on ne remplace que ce qui a changé, sans déplacer l'écran ni perdre le curseur
+  function actualiserPlanning() {
+    if (document.hidden || ui.vue !== "planning" || verrouille || modalResolve || appuye || !$("#plan-haut")) return;
+    const p = Planning.construire(state);
+    for (const [id, html] of [["plan-haut", planHaut(p)], ["plan-bas", planBas(p)]]) {
+      const z = document.getElementById(id), t = document.createElement("div"); t.innerHTML = html;
+      if (z.innerHTML === t.innerHTML) continue;
+      const a = document.activeElement, sig = a && z.contains(a) ? signature(a) : null;
+      z.innerHTML = html; if (sig) refocaliser(sig);
+    }
+  }
+  function changerStatut(id, label, faire, texte) {
+    const e = state.entries.find((x) => x.id === id); if (!e) { render(); return; }
+    snapshot(label); faire(e); e.updatedAt = Date.now(); save(); render(); toast(texte, true);
   }
 
   // ------------------------------------------------------------ écran Saisir
@@ -465,7 +579,7 @@
       <p>Vos données restent sur cet appareil. L'appli n'envoie rien à France Travail ni à votre employeur. Pensez à faire des sauvegardes.</p>
       <button type="button" class="btn prim plein" data-act="accueil">Commencer (3 questions)</button><button type="button" class="btn sec plein" data-act="accueilPasser">Passer</button></section>` : ""}
     ${ui.repris && saisieModifiee() ? `<div class="bandeau">Votre saisie non enregistrée a été retrouvée. <button class="lien" data-act="abandon">Effacer la saisie</button></div>` : ""}
-    ${der ? `<section class="etat ok"><h2>Enregistré</h2><p>${esc(der.texte)}</p><div class="u-act"><button type="button" class="chip" data-act="encore" data-val="${der.date}">Même jour</button><button type="button" class="chip" data-act="encore" data-val="${C.addDays(der.date, 1)}">Jour suivant</button><button type="button" class="chip" data-act="aller" data-val="journal">Voir le journal</button></div></section>` : ""}
+    ${der ? `<section class="etat ok"><h2>Enregistré</h2><p>${esc(der.texte)}</p><div class="u-act"><button type="button" class="chip" data-act="encore" data-val="${der.date}">Même jour</button><button type="button" class="chip" data-act="encore" data-val="${C.addDays(der.date, 1)}">Jour suivant</button><button type="button" class="chip" data-act="aller" data-val="${der.prevu ? "planning" : "journal"}">${der.prevu ? "Voir le planning" : "Voir le journal"}</button></div></section>` : ""}
     ${d.id ? `<div class="bandeau info">Vous modifiez une intervention enregistrée. <button class="lien" data-act="abandon">Abandonner</button></div>` : ""}
     <section class="carte">
       <h2>Quand</h2>
@@ -518,6 +632,8 @@
     <section class="carte">
       <h2>Statut</h2>
       ${seg("statut", [["Effectué", "Effectué"], ["Prévu", "Prévu"], ["Annulé", "Annulé"]], d.statut, "", "Statut de l'intervention")}
+      <div id="champ-conf"><label class="bascule"><input type="checkbox" data-f="aConfirmer" ${d.aConfirmer ? "checked" : ""}><span>Pas encore confirmé par l'employeur</span></label>
+      <p class="aide">Le planning l'affichera comme « à confirmer », et non comme un travail certain.</p></div>
     </section>
 
     <section class="carte">
@@ -585,7 +701,9 @@
         html += `<h2>Aperçu</h2><ul class="apercu">`;
         if (p) html += `<li>${C.hm(p.deb)} → ${C.hm(p.fin % 1440)}${p.lendemain ? " <strong>(le lendemain)</strong>" : ""}${+d.pause ? ` · pause ${d.pause} min` : ""}</li>`;
         html += `<li>${a.dates.length > 1 ? `${a.dates.length} dates · ` : ""}<strong>${C.fmtH(a.heures)}</strong>${a.nuit ? ` dont ${C.fmtH(a.nuit)} de nuit` : ""}</li>`;
-        html += `<li>${d.statut === "Annulé" ? "Annulé : aucune heure ni jour compté" : jourDeja ? "Jour déjà compté avec une autre intervention" : `Jours comptés : <strong>${C.fmtNb(a.jours)}</strong>${d.statut === "Prévu" ? " (prévus)" : ""}`}</li>`;
+        html += `<li>${d.statut === "Annulé" ? "Annulé : aucune heure ni jour compté" : jourDeja ? "Jour déjà compté avec une autre intervention" : `Jours comptés : <strong>${C.fmtNb(a.jours)}</strong>${a.prevus === a.dates.length ? " (prévus)" : ""}`}</li>`;
+        if (a.prevus && a.prevus < a.dates.length) html += `<li>Statuts : <strong>${a.dates.length - a.prevus} effectué(s) et ${a.prevus} prévu(s)</strong>, selon la date et l'heure</li>`;
+        if (!d.id && d.date === C.todayIso() && !p && d.statut === "Effectué") html += `<li><strong>Sans horaire, « Effectué » signifie que ce travail est terminé.</strong> S'il ne l'est pas, choisissez « Prévu ».</li>`;
         if (a.couvert) html += `<li>Ces heures sont déjà comprises dans vos bulletins. Elles ne sont pas comptées une deuxième fois.</li>`;
         else if (a.montant) html += `<li>Total brut ${a.bulletin ? "selon le bulletin" : "estimé"} : <strong>${C.fmtEur(a.montant)}</strong>${d.statut === "Effectué" ? `, dont <strong>${C.fmtEur(a.declarer)}</strong> à déclarer` : ""}</li>`;
         if (a.frais) html += `<li>Frais : ${C.fmtEur(a.frais)}</li>`;
@@ -603,6 +721,7 @@
     const res = $("#resume");
     if (res) res.innerHTML = a.bloq.length ? (vierge ? `<span class="aide">À remplir</span>` : `<span class="rouge-txt">À compléter</span>`) :
       `<strong>${C.fmtH(a.heures)}</strong> · ${jourDeja ? "jour déjà compté" : `${C.fmtNb(a.jours)} j`}${a.montant ? ` · ${C.fmtEur(a.montant)} brut` : ""}${a.dates.length > 1 ? `<br><small>${a.dates.length} dates</small>` : ""}`;
+    const conf = $("#champ-conf"); if (conf) conf.hidden = !(d.statut === "Prévu" || a.prevus > 0);
     const btn = $("#btn-enr"); if (btn) btn.classList.toggle("inactif", a.bloq.length > 0);
     const barre = $(".barre"); if (barre) document.documentElement.style.setProperty("--barre-h", `${barre.offsetHeight}px`); // texte agrandi
     noter();
@@ -653,9 +772,10 @@
     save();
     const n = draft.id ? 1 : dates.length, modif = !!draft.id, fin = dates[dates.length - 1] || draft.date;
     const texte = n > 1 ? `${n} interventions, du ${C.dateCourte(dates[0])} au ${C.dateCourte(fin)}` : `${draft.lieu.trim() || "Intervention"}, ${C.dateLongue(fin)}`;
+    const aPrevu = state.entries.some((e) => dates.includes(e.date) && e.statut === "Prévu");
     // date vide : on ne peut pas enregistrer deux fois le même jour sans le vouloir
     poser(nouveauBrouillon("")); noterMaintenant(); ui.repris = false;
-    ui.derniere = { date: fin, texte };
+    ui.derniere = { date: fin, texte, prevu: aPrevu };
     render(); window.scrollTo(0, 0);
     toast(modif ? "Modification enregistrée." : n > 1 ? `${n} interventions enregistrées.` : "Intervention enregistrée.", true);
   }
@@ -676,7 +796,7 @@
     const badges = [
       r.type !== "Semaine" ? `<span class="badge ${r.type === "Férié" ? "fer" : "we"}">${r.type === "Férié" ? esc(r.ferie) : r.type}</span>` : "",
       r.m.nuit ? `<span class="badge nuit">${ico("lune")}nuit</span>` : "",
-      e.statut !== "Effectué" ? `<span class="badge ${e.statut === "Prévu" ? "prevu" : "annule"}">${e.statut}</span>` : "",
+      e.statut !== "Effectué" ? `<span class="badge ${e.statut === "Prévu" ? "prevu" : "annule"}">${e.statut === "Prévu" && e.aConfirmer ? "À confirmer" : e.statut}</span>` : "",
       e.statut === "Effectué" && (e.paye || r.payeBulletin) ? `<span class="badge paye">payé</span>` : "",
       r.alertes.length ? `<span class="badge alerte" title="${esc(r.alertes.join(" "))}">${ico("alerte")}${r.alertes.length}</span>` : "",
     ].join("");
@@ -748,7 +868,7 @@
       const annule = Object.values(calc.res).some((r) => r.e.date === iso && r.e.statut === "Annulé");
       let contenu = "", cls = [];
       if (j && (j.heures > 0 || j.jours > 0)) { cls.push("fait"); contenu = j.heures > 0 ? C.fmtNb(j.heures, 1).replace(",0", "") + " h" : C.fmtJ(j.jours); }
-      else if (j && (j.heuresPrevues > 0 || j.joursPrevus > 0)) { cls.push("prevu"); contenu = "prévu"; }
+      else if (j && (j.heuresPrevues > 0 || j.joursPrevus > 0)) { cls.push("prevu"); contenu = state.entries.some((e) => e.date === iso && e.statut === "Prévu" && !e.aConfirmer) ? "prévu" : "prévu ?"; }
       else if (annule) { cls.push("annule"); contenu = "annulé"; }
       if (tj.type === "Férié") cls.push("fer"); else if (tj.type !== "Semaine") cls.push("we");
       if (C.isIndispo(state, iso)) cls.push("indispo");
@@ -757,7 +877,7 @@
       html += `<button type="button" class="jour ${cls.join(" ")}" data-act="jourCal" data-val="${iso}" aria-label="${C.dateLongue(iso)}${tj.nom ? ", " + esc(tj.nom) : ""}${contenu ? ", " + contenu : ""}${abs ? ", indisponible" : ""}${al ? ", à vérifier" : ""}">
         <span class="num">${d}</span><span class="val">${contenu}</span>${al ? '<span class="pt" aria-hidden="true">!</span>' : ""}</button>`;
     }
-    html += `</div><p class="legende"><span class="l fait"></span>remplacé <span class="l prevu"></span>prévu <span class="l fer"></span>férié <span class="l we"></span>week-end <span class="l indispo"></span>indisponible <b class="l-pt">!</b>à vérifier</p></div>`;
+    html += `</div><p class="legende"><span class="l fait"></span>remplacé <span class="l prevu"></span>prévu (? = à confirmer) <span class="l fer"></span>férié <span class="l we"></span>week-end <span class="l indispo"></span>indisponible <b class="l-pt">!</b>à vérifier</p></div>`;
     // détails
     const det = [
       ["Jours en semaine", C.fmtNb(t.joursSem)], ["Jours le samedi", `${C.fmtNb(t.joursSam)} (${C.fmtH(t.hSam)})`],
@@ -1348,8 +1468,14 @@
   // ------------------------------------------------------------ écran Aide
   function vueAide() {
     const P = (k, t, c, o) => pli("h-" + k, t, c, o);
-    return P("demarrer", "Commencer", `<ol><li>Notez chaque remplacement dans <strong>Saisir</strong>.</li><li>Ajoutez un contrat pour chaque CDD.</li><li>À la fin du mois, suivez les 3 étapes de l'onglet <strong>Paie</strong>.</li><li>Quand vous recevez un bulletin, recopiez-le : il remplace l'estimation.</li><li>Faites souvent une sauvegarde.</li></ol>
+    return P("demarrer", "Commencer", `<ol><li>Notez chaque remplacement dans <strong>Saisir</strong>, dès que vous le connaissez.</li><li>Ouvrez <strong>Planning</strong> pour voir quand vous travaillez la prochaine fois.</li><li>Ajoutez un contrat pour chaque CDD.</li><li>À la fin du mois, suivez les 3 étapes de l'onglet <strong>Paie</strong>.</li><li>Quand vous recevez un bulletin, recopiez-le : il remplace l'estimation.</li><li>Faites souvent une sauvegarde.</li></ol>
       <button type="button" class="btn sec plein" data-act="accueil">Répondre aux 3 questions de départ</button>`, { ouvert: true })
+    + P("planning", "Lire mon planning", `
+      <p>Le grand encadré montre votre prochain remplacement sans « à confirmer », même s'il commence dans quelques minutes. Pendant un remplacement, l'appli affiche aussi son heure de fin.</p>
+      <p><strong>À confirmer :</strong> si l'employeur n'a pas encore confirmé, cochez « Pas encore confirmé par l'employeur » dans Saisir. Ce remplacement sera affiché à part. Touchez « C'est confirmé » dès que vous avez sa réponse.</p>
+      <p><strong>Rien de noté :</strong> vous n'êtes pas forcément libre. Vérifiez vos messages et vos contrats. L'appli signale les contrats sans horaire à venir, mais pas les jours oubliés si d'autres jours sont déjà notés.</p>
+      <p><strong>Après le travail :</strong> touchez « Fait comme prévu », « Modifier » ou « Annulé ». Un remplacement resté « Prévu » ne compte pas dans votre fin de mois.</p>
+      <p>Le planning signale les horaires qui se chevauchent, un repos de moins de 11 h et le travail pendant une indisponibilité. Vérifiez que la date et l'heure de l'appareil sont justes. En voyage dans un autre fuseau horaire, le temps restant affiché peut être faux.</p>`)
     + P("mots", "Comprendre les mots", Object.entries(Guide.MOTS).sort((a, b) => a[1].t.localeCompare(b[1].t, "fr")).map(([k, m]) => pli("mot-" + k, m.t, motTexte(k))).join(""))
     + P("saisir", "Saisir vite", `
       <p>Choisissez la date et le lieu. Pour le temps de travail, utilisez <strong>Horaires</strong> (début, fin et pause), <strong>Nombre d'heures</strong> (sans horaires) ou <strong>Journée</strong> (jour payé sans heures). Touchez ensuite Enregistrer.</p>
@@ -1715,7 +1841,7 @@
     if (sg) {
       const k = sg.dataset.seg, v = sg.dataset.val;
       if (k === "moisMode") { ui.moisMode = v; render(); return; }
-      if (k === "mode") { const avant = draft.mode; draft.mode = v; if (v === "jour") draft.jours = draft.jours === 0.5 ? 0.5 : 1; else if (avant === "jour") draft.jours = null; }
+      if (k === "mode") { const avant = draft.mode; draft.mode = v; if (v === "jour") draft.jours = draft.jours === 0.5 ? 0.5 : 1; else if (avant === "jour") draft.jours = null; autoStatut(); }
       else if (k === "pause") { if (v === "autre") { draft.pauseAutre = true; } else { draft.pauseAutre = false; draft.pause = +v; } }
       else if (k === "jours") draft.jours = v === "auto" ? null : +v;
       else if (k === "statut") { draft.statut = v; draft.statutTouche = true; }
@@ -1731,6 +1857,22 @@
       case "details": draft.details = !draft.details; render(); break;
       case "enregistrer": enregistrer(); break;
       case "abandon": if (await remplacer(() => nouveauBrouillon())) { ui.repris = false; noterMaintenant(); render(); } break;
+      case "planOk": changerStatut(val, "confirmation", (e) => { e.aConfirmer = false; }, "Remplacement confirmé."); break;
+      case "planFait": changerStatut(val, "remplacement effectué", (e) => { e.statut = "Effectué"; e.aConfirmer = false; }, "Remplacement noté comme effectué."); break;
+      case "planNon": {
+        const e = state.entries.find((x) => x.id === val); if (!e) { render(); break; }
+        const x = await modal({ titre: "Ce remplacement est annulé ?", html: `<p>${C.dateLongue(e.date)}${e.lieu ? " · " + esc(e.lieu) : ""}</p><p>Il restera dans le journal comme annulé. Ses heures ne seront pas comptées.</p>`, boutons: [["ok", "Oui, il est annulé", "danger"], ["non", "Revenir", "sec"]] });
+        if (x === "ok") changerStatut(val, "annulation du remplacement", (z) => { z.statut = "Annulé"; z.aConfirmer = false; }, "Remplacement annulé.");
+        break;
+      }
+      case "planContrat": {
+        const c = state.paie.contrats.find((x) => x.id === val); if (!c) { render(); break; }
+        const t = C.todayIso(), jour = c.du > t ? c.du : t;
+        if (await remplacer(() => ({ ...nouveauBrouillon(jour), lieu: c.lieu, contratId: c.id, debut: "", fin: "" }))) { autoStatut(); aller("saisir"); }
+        break;
+      }
+      case "planPlus": ui.semaines += 4; render(); break;
+      case "planMois": ui.paie = C.todayIso().slice(0, 7); ui.moisMode = "mois"; aller("mois"); break;
       case "encore": poser(nouveauBrouillon(val)); render(); { const z = $('[data-f="debut"], [data-f="heures"], [data-f="lieu"]'); if (z) z.focus({ preventScroll: true }); } break;
       case "accueil": accueil(); break;
       case "accueilPasser": state.prefs = { ...state.prefs, accueilVu: true }; save(); render(); break;
@@ -1809,7 +1951,7 @@
   });
   function autoStatut() {
     if (draft.statutTouche || draft.id) return;
-    draft.statut = C.isIso(draft.date) && draft.date > C.todayIso() ? "Prévu" : "Effectué";
+    draft.statut = Planning.statutAuto(draft, draft.date);
   }
   document.addEventListener("input", (ev) => {
     const el = ev.target;
@@ -1819,9 +1961,10 @@
       if (k === "recherche") { ui.recherche = el.value; const pos = el.selectionStart; render(); const s = $(".recherche"); if (s) { s.focus(); try { s.setSelectionRange(pos, pos); } catch (e) {} } return; }
       if (el.type === "checkbox") return; // géré par change
       draft[k] = el.value;
-      if (k === "date") { autoStatut(); const au = $('[data-f="au"]'); if (au) au.min = el.value; }
+      if (["date", "debut", "fin"].includes(k)) autoStatut();
+      if (k === "date") { const au = $('[data-f="au"]'); if (au) au.min = el.value; }
       majApercu();
-      if (k === "date") { const sg = document.querySelectorAll('[data-seg="statut"]'); sg.forEach((b) => b.setAttribute("aria-checked", b.dataset.val === draft.statut)); }
+      if (["date", "debut", "fin"].includes(k)) { const sg = document.querySelectorAll('[data-seg="statut"]'); sg.forEach((b) => { const on = b.dataset.val === draft.statut; b.setAttribute("aria-checked", on); b.tabIndex = on ? 0 : -1; }); }
       return;
     }
     if (el.dataset.lieu != null) {
@@ -1907,11 +2050,21 @@
   window.addEventListener("beforeunload", (ev) => { noterMaintenant(); if (!mobile && modalModifie()) ev.preventDefault(); });
 
   // ------------------------------------------------------------ démarrage
-  const h = location.hash.slice(1); if (TITRES[h]) ui.vue = h;
+  // page gardée en cache par une ancienne version : Planning prend la place de Réglages, qui passe en haut
+  if (!$("#btn-reglages")) {
+    const b = document.createElement("button"), n = $('.nav [data-vue="reglages"]');
+    b.type = "button"; b.id = "btn-reglages"; b.dataset.act = "aller"; b.dataset.val = "reglages"; b.setAttribute("aria-label", "Réglages"); b.innerHTML = ico("reglages");
+    $("#aide").before(b); n.dataset.vue = "planning"; n.innerHTML = `${ico("mois")}Planning`; $(".nav").prepend(n);
+  }
+  // Nouvelle ouverture : le planning d'abord, même si l'icône installée pointe encore vers Saisir. Simple rechargement : même écran.
+  let froid = true; try { froid = !sessionStorage.getItem("onglet"); } catch (e) { /* stockage refusé */ }
+  const h = location.hash.slice(1); if (TITRES[h] && !(froid && h === "saisir")) ui.vue = h;
+  if (premiereVisite()) ui.vue = "saisir"; // l'accueil s'y trouve
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   history.replaceState({ vue: ui.vue }, "", "#" + ui.vue);
   $("#titre").tabIndex = -1;
   $("#aide").addEventListener("click", () => aller("aide"));
+  setInterval(actualiserPlanning, 15e3);
   // le jour change si l'appli reste ouverte (minuit) : on rafraîchit au retour
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
@@ -1925,7 +2078,10 @@
       else { document.body.classList.remove("cache"); ecran.hidden = true; }
     }
     if (draft.auto && !draft.id && !saisieModifiee() && draft.date !== C.todayIso()) { poser(nouveauBrouillon()); if (ui.vue === "saisir") aRafraichir = true; } // minuit est passé
-    recevoir(); if (ui.vue !== "saisir") { aRafraichir = true; rafraichir(); } });
+    recevoir();
+    // de retour après une longue absence, et rien en cours : on montre le planning
+    if (Date.now() - cacheDepuis > 30 * 60e3 && cacheDepuis && !verrouille && !modalResolve && !saisieModifiee() && !champActif() && ["saisir", "journal", "mois"].includes(ui.vue) && !premiereVisite()) aller("planning");
+    if (ui.vue !== "saisir") { aRafraichir = true; rafraichir(); } });
   // données enregistrées par une autre fenêtre (iPhone : parfois signalées seulement au retour dans l'appli)
   window.addEventListener("storage", (ev) => { if (ev.key === KEY) recevoir(); });
   window.addEventListener("focus", recevoir);

@@ -407,7 +407,7 @@
     for (const e of list) {
       const r = calc.res[e.id]; if (!r) continue;
       rows.push([
-        dateCourte(e.date), e.lieu, e.personne, e.motif, e.statut,
+        dateCourte(e.date), e.lieu, e.personne, e.motif, e.statut === "Prévu" && e.aConfirmer ? "Prévu (à confirmer)" : e.statut,
         e.mode === "horaires" ? e.debut : "", e.mode === "horaires" ? e.fin : "", e.mode === "horaires" ? (e.pause || "") : "",
         e.mode === "heures" ? num(r.m.dur) : "", e.jours == null ? "" : num(e.jours), num(e.km || ""), num(e.frais || ""), num(e.taux || ""),
         (e.paye || r.payeBulletin) ? "Oui" : "Non", e.datePaie && isIso(e.datePaie) ? dateCourte(e.datePaie) : "", e.commentaire,
@@ -493,7 +493,7 @@
   }
 
   const Core = {
-    MOTEUR: "2.2.0",
+    MOTEUR: "2.3.0",
     DEFAULT_SETTINGS, JOURS, JOURS_COURTS, MOIS, pad, isIso, dayNum, isoFromNum, addDays, weekday, mondayOf, todayIso, yearOf, monthKey,
     daysInMonth, dateLongue, dateCourte, paques, feries, ferie, typeJour, parseHeure, parseDuree, hm, plage, mesure, bloquants,
     calculer, isIndispo, syntheseMois, syntheseAnnee, parLieu, joursOuvres, semaines, datesPeriode, fmtNb, fmtH, fmtEur, fmtJ,

@@ -15,28 +15,30 @@
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css?v=2.2.0">
+  <link rel="stylesheet" href="style.css?v=2.3.0">
 </head>
 <body>
   <header class="top">
-    <h1 id="titre">Saisir</h1>
+    <h1 id="titre">Planning</h1>
+    <button type="button" id="btn-reglages" data-act="aller" data-val="reglages" aria-label="Réglages"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 1v3M12 20v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M1 12h3M20 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg></button>
     <button type="button" id="aide" aria-label="Aide">?</button>
   </header>
   <div id="bandeau"></div>
   <main id="vue"><noscript>Cette appli a besoin de JavaScript.</noscript></main>
   <nav class="nav" aria-label="Navigation">
+    <button type="button" data-vue="planning"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Planning</button>
     <button type="button" data-vue="saisir"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Saisir</button>
     <button type="button" data-vue="journal"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>Journal</button>
     <button type="button" data-vue="mois"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>Synthèse</button>
     <button type="button" data-vue="paie"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5.5A7.5 7.5 0 1 0 17 18.5M3 10h10M3 14h9"/></svg>Paie</button>
-    <button type="button" data-vue="reglages"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 1v3M12 20v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M1 12h3M20 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>Réglages</button>
   </nav>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <div id="modal" hidden></div>
-  <script src="core.js?v=2.2.0"></script>
-  <script src="paie.js?v=2.2.0"></script>
-  <script src="coffre.js?v=2.2.0"></script>
-  <script src="guide.js?v=2.2.0"></script>
-  <script src="app.js?v=2.2.0"></script>
+  <script src="core.js?v=2.3.0"></script>
+  <script src="paie.js?v=2.3.0"></script>
+  <script src="coffre.js?v=2.3.0"></script>
+  <script src="guide.js?v=2.3.0"></script>
+  <script src="planning.js?v=2.3.0"></script>
+  <script src="app.js?v=2.3.0"></script>
 </body>
 </html>

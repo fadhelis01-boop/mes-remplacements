@@ -2,6 +2,7 @@
 
 Appli pour téléphone (iPhone et Android) et ordinateur : noter ses heures et jours de remplacement, y compris le week-end et les jours fériés, avec les totaux par mois et par année.
 
+- S'ouvre sur le planning : remplacement en cours, prochain et suivant, remplacements à confirmer, contrats sans horaire et planning jour par jour.
 - Aucun compte, aucun serveur : les données restent sur l'appareil (stockage du navigateur). Sauvegarde et restauration par fichier dans Réglages.
 - Fonctionne hors connexion une fois ouverte (service worker), installable sur l'écran d'accueil.
 - Sauvegardes protégées par mot de passe (PBKDF2 et AES-GCM), corbeille de 30 jours et brouillons gardés 7 jours.
@@ -20,12 +21,14 @@ Appli pour téléphone (iPhone et Android) et ordinateur : noter ses heures et j
 | `paie.js` | paie estimée, contrats, déclaration mensuelle, import du profil |
 | `coffre.js` | protection des sauvegardes et code d'ouverture |
 | `guide.js` | explications affichées dans l'appli et liens officiels |
+| `planning.js` | prochain remplacement, planning et contrôles, selon la date et l'heure |
 | `app.js` | interface |
 | `sw.js`, `manifest.webmanifest`, `icons/` | installation et hors ligne |
 | `tests/core.test.js` | tests du moteur : `node tests/core.test.js` |
 | `tests/paie.test.js` | tests de la paie, avec des chiffres fictifs : `node tests/paie.test.js` |
 | `tests/sync.test.js` | tests de l'appli ouverte dans deux fenêtres : `node tests/sync.test.js` |
 | `tests/coffre.test.js` | tests des sauvegardes protégées et du code : `node tests/coffre.test.js` |
+| `tests/planning.test.js` | tests du planning, nuits et changements d'heure compris : `node tests/planning.test.js` |
 | `tools/make-icons.mjs` | régénère les icônes : `node tools/make-icons.mjs` |
 
 ## Essayer en local
