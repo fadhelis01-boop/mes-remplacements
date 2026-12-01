@@ -445,7 +445,7 @@
     DEFAULT_SETTINGS, JOURS, JOURS_COURTS, MOIS, pad, isIso, dayNum, isoFromNum, addDays, weekday, mondayOf, todayIso, yearOf, monthKey,
     daysInMonth, dateLongue, dateCourte, paques, feries, ferie, typeJour, parseHeure, parseDuree, hm, plage, mesure, bloquants,
     calculer, isIndispo, syntheseMois, syntheseAnnee, parLieu, joursOuvres, semaines, datesPeriode, fmtNb, fmtH, fmtEur, fmtJ,
-    csv, validerSauvegarde, fusionner, lieuDe, tauxDe,
+    csv, validerSauvegarde, fusionner, lieuDe, tauxDe, nuitMinutes, arrondi: r2,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = Core; else root.Core = Core;
 })(typeof window !== "undefined" ? window : globalThis);

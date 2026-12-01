@@ -39,7 +39,7 @@ button { cursor: pointer; }
 .top h1 { margin: 0; font-size: 20px; }
 .top #aide { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--ligne); background: var(--fond); font-weight: 700; }
 .nav {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(4, 1fr);
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(5, 1fr);
   background: var(--carte); border-top: 1px solid var(--ligne); padding-bottom: env(safe-area-inset-bottom);
 }
 .nav button { height: var(--nav-h); border: 0; background: none; color: var(--doux); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 12px; }
@@ -51,7 +51,7 @@ main { max-width: 640px; margin: 0 auto; padding: 12px max(16px, env(safe-area-i
 .carte h2 { margin: 0 0 10px; font-size: 15px; text-transform: uppercase; letter-spacing: .04em; color: var(--doux); }
 .champ { display: block; margin: 0 0 12px; }
 .champ > span:first-child { display: block; font-size: 14px; color: var(--doux); margin-bottom: 4px; }
-input[type=text], input[type=date], input[type=time], input[type=search], select, textarea {
+input[type=text], input[type=date], input[type=time], input[type=search], input[type=month], select, textarea {
   width: 100%; min-height: 48px; padding: 10px 12px; border: 1px solid var(--ligne); border-radius: 10px;
   background: var(--fond); font-size: 16px; /* 16 px : évite le zoom automatique de l'iPhone */
   -webkit-appearance: none; appearance: none;
@@ -105,6 +105,8 @@ textarea { resize: vertical; }
 .boite ul { margin: 6px 0 0; padding-left: 18px; }
 .boite.rouge { background: var(--rouge-doux); color: var(--rouge); }
 .boite.orange { background: var(--orange-doux); color: var(--orange); }
+.boite.vert { background: var(--vert-doux); color: var(--vert); }
+.boite p { margin: 6px 0 0; }
 .rouge-txt { color: var(--rouge); font-weight: 700; }
 
 /* barre d'enregistrement */
@@ -219,3 +221,24 @@ main .bandeau { margin: 0 0 12px; }
   .lieu-ligne { grid-template-columns: minmax(0, 1fr) 58px 58px 40px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* paie */
+.carte h3 { margin: 14px 0 4px; font-size: 16px; }
+.unite { border: 1px solid var(--ligne); border-left: 4px solid var(--prim); border-radius: 10px; padding: 10px 12px; margin: 10px 0; background: var(--fond); }
+.unite.a { border-left-color: var(--rouge); }
+.unite small { color: var(--doux); font-size: 13px; }
+.u-tete { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.u-tete small, .u-val small, .contrat small { display: block; }
+.u-val { display: grid; grid-template-columns: minmax(0, 1.7fr) auto auto; gap: 12px; margin: 8px 0 4px; }
+.u-val span:nth-child(n+2) b { font-size: 19px; white-space: nowrap; }
+.u-act { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.u-act .chip { min-height: 44px; }
+.al { margin: 6px 0; padding-left: 18px; font-size: 14px; color: var(--orange); }
+.al .bloq { color: var(--rouge); font-weight: 600; }
+.contrat { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 0; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--ligne); font-size: 14px; }
+.actions-sec.dessus { margin: 12px 0 0; }
+.decl { border: 1px solid var(--ligne); border-radius: 10px; margin: 0 0 10px; padding: 4px 12px 0; min-width: 0; }
+details { margin: 8px 0; } summary { min-height: 40px; padding: 8px 0; font-weight: 700; cursor: pointer; }
+.tab small { color: var(--doux); }
+.tab.paie td:first-child { text-transform: none; }
+@media (max-width: 360px) { .nav button { font-size: 11px; } .u-val { gap: 8px; } }

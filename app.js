@@ -1,9 +1,16 @@
 /* Interface du suivi des remplacements. Données gardées sur l'appareil (localStorage). */
 (function () {
   "use strict";
-  const C = window.Core;
+  // Page gardée en cache par l'ancienne version : on charge d'abord le moteur de paie
+  if (!window.Paie) {
+    const el = document.createElement("script"); el.src = "paie.js?v=2.0.0";
+    el.onload = () => { const a = document.createElement("script"); a.src = "app.js?v=2.0.0"; if (window.Paie) document.body.appendChild(a); };
+    document.body.appendChild(el); return;
+  }
+  const C = window.Core, Paie = window.Paie;
+  const calculer = (st) => Paie.ajuster(st, C.calculer(st));
   const KEY = "suivi-remplacements.v1";
-  const VERSION = "1.0.0";
+  const VERSION = "2.0.0";
   const $ = (s, r) => (r || document).querySelector(s);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -17,7 +24,7 @@
   // ------------------------------------------------------------ stockage
   let stockageOK = true;
   function blank() {
-    return { app: "suivi-remplacements", version: 1, settings: { ...C.DEFAULT_SETTINGS }, lieux: [], indispo: [], entries: [], prefs: {}, lastBackup: null };
+    return { app: "suivi-remplacements", version: 1, settings: { ...C.DEFAULT_SETTINGS }, lieux: [], indispo: [], entries: [], prefs: {}, lastBackup: null, paie: Paie.normaliser() };
   }
   function load() {
     try {
@@ -25,7 +32,7 @@
       const raw = localStorage.getItem(KEY);
       if (!raw) return blank();
       const o = JSON.parse(raw);
-      return { ...blank(), ...o, settings: { ...C.DEFAULT_SETTINGS, ...(o.settings || {}) }, prefs: o.prefs || {} };
+      return { ...blank(), ...o, settings: { ...C.DEFAULT_SETTINGS, ...(o.settings || {}) }, prefs: o.prefs || {}, paie: Paie.normaliser(o.paie) };
     } catch (e) { stockageOK = false; return blank(); }
   }
   let state = load();
@@ -38,15 +45,16 @@
 
   // annuler la dernière action
   let annulable = null;
-  function snapshot(label) { annulable = { label, entries: JSON.stringify(state.entries) }; }
+  function snapshot(label) { annulable = { label, entries: JSON.stringify(state.entries), paie: JSON.stringify(state.paie) }; }
   function annuler() {
     if (!annulable) return;
-    state.entries = JSON.parse(annulable.entries); annulable = null; save(); render(); toast("Action annulée.");
+    state.entries = JSON.parse(annulable.entries); state.paie = JSON.parse(annulable.paie); annulable = null; save(); render(); toast("Action annulée.");
   }
 
   // ------------------------------------------------------------ état de l'écran
   const now = C.todayIso();
-  const ui = { vue: "saisir", y: +now.slice(0, 4), m: +now.slice(5, 7), moisMode: "mois", filtre: "tout", recherche: "" };
+  const ui = { vue: "saisir", y: +now.slice(0, 4), m: +now.slice(5, 7), moisMode: "mois", filtre: "tout", recherche: "",
+    paie: +now.slice(8) <= 15 ? Paie.decaler(now.slice(0, 7), -1) : now.slice(0, 7) }; // jusqu'au 15, on déclare le mois précédent
   let draft = nouveauBrouillon();
 
   function nouveauBrouillon(date) {
@@ -55,7 +63,7 @@
       id: null, date: d, lieu: p.lieu || "", personne: "", motif: "", statut: d > t ? "Prévu" : "Effectué", statutTouche: false,
       mode: p.mode || "horaires", debut: p.debut || "", fin: p.fin || "", pause: p.pause != null ? p.pause : 0, pauseAutre: false,
       heures: "", jours: p.mode === "jour" ? 1 : null, km: "", frais: "", taux: "", paye: false, datePaie: "", commentaire: "",
-      repeter: false, au: "", joursSem: [true, true, true, true, true, false, false], feries: true, sauterIndispo: true, details: false,
+      repeter: false, au: "", joursSem: [true, true, true, true, true, false, false], feries: true, sauterIndispo: true, details: false, contratId: "",
     };
   }
   function brouillonDepuis(e) {
@@ -63,7 +71,7 @@
       ...nouveauBrouillon(e.date), id: e.id, lieu: e.lieu || "", personne: e.personne || "", motif: e.motif || "", statut: e.statut, statutTouche: true,
       mode: e.mode, debut: e.debut || "", fin: e.fin || "", pause: e.pause || 0, pauseAutre: ![0, 15, 30, 45, 60].includes(+e.pause || 0),
       heures: e.mode === "heures" ? numTxt(e.heures) : "", jours: e.jours == null ? null : e.jours, km: numTxt(e.km), frais: numTxt(e.frais),
-      taux: numTxt(e.taux), paye: !!e.paye, datePaie: e.datePaie || "", commentaire: e.commentaire || "", createdAt: e.createdAt,
+      taux: numTxt(e.taux), paye: !!e.paye, datePaie: e.datePaie || "", commentaire: e.commentaire || "", createdAt: e.createdAt, contratId: e.contratId || "",
       details: !!(e.personne || e.motif || e.km || e.frais || e.taux || e.paye || e.commentaire),
     };
   }
@@ -74,7 +82,7 @@
       debut: d.mode === "horaires" ? d.debut : "", fin: d.mode === "horaires" ? d.fin : "", pause: d.mode === "horaires" ? (d.pause === "" ? 0 : parseNum(d.pause)) : 0,
       heures: d.mode === "heures" ? C.parseDuree(d.heures) : "", jours: d.mode === "jour" ? d.jours : d.jours,
       km: parseNum(d.km), frais: parseNum(d.frais), taux: parseNum(d.taux), paye: !!d.paye,
-      datePaie: d.paye ? (d.datePaie || C.todayIso()) : "", commentaire: d.commentaire.trim(), createdAt: d.createdAt || t, updatedAt: t,
+      datePaie: d.paye ? (d.datePaie || C.todayIso()) : "", commentaire: d.commentaire.trim(), contratId: d.contratId || "", createdAt: d.createdAt || t, updatedAt: t,
     };
   }
   function datesDuBrouillon() {
@@ -92,11 +100,23 @@
     const bloq = C.bloquants(proto);
     if (draft.repeter && !draft.au) bloq.push("Indiquez la date de fin de la période (ou décochez « plusieurs jours »).");
     if (per.erreur) bloq.push(per.erreur);
-    const calc = C.calculer({ ...state, entries: [...autres, ...temps] });
+    const calc = calculer({ ...state, entries: [...autres, ...temps] });
     const res = temps.map((e) => calc.res[e.id]);
     const deja = dates.filter((dt) => autres.some((e) => e.date === dt && e.statut !== "Annulé"));
     const alertes = new Map();
     for (const r of res) for (const a of r.alertes) alertes.set(a, (alertes.get(a) || 0) + 1);
+    for (const e of temps) {
+      const f = Paie.contratDe(state.paie, e); let a = null;
+      if (f.ambigu) a = "Plusieurs contrats possibles ce jour-là : choisissez le contrat.";
+      else if (f.choix && (e.date < f.contrat.du || (f.contrat.au && e.date > f.contrat.au))) a = "La date est en dehors du contrat choisi.";
+      if (a) alertes.set(a, (alertes.get(a) || 0) + 1);
+    }
+    // la saisie crée-t-elle vraiment un écart avec un mois déjà déclaré ?
+    for (const mk of Object.keys(state.paie.declarations)) {
+      const ec = (entries) => JSON.stringify(Paie.bilan({ ...state, entries }, mk).ecarts);
+      const apres = ec([...autres, ...temps]);
+      if (apres !== "[]" && apres !== ec(state.entries)) alertes.set(`Écart avec votre déclaration de ${nomMois(mk)} : il faudra la faire corriger.`, 1);
+    }
     const premier = res[0];
     const jours = res.reduce((t, r) => t + (draft.statut === "Prévu" ? (r.joursPrevus || 0) : r.jours), 0);
     return {
@@ -119,12 +139,12 @@
   const ico = (n, cls) => `<svg class="ico ${cls || ""}" viewBox="0 0 24 24" aria-hidden="true">${ICO[n]}</svg>`;
 
   // ------------------------------------------------------------ rendu général
-  const TITRES = { saisir: "Saisir", journal: "Journal", mois: "Synthèse", reglages: "Réglages", aide: "Aide" };
+  const TITRES = { saisir: "Saisir", journal: "Journal", mois: "Synthèse", paie: "Paie", reglages: "Réglages", aide: "Aide" };
   function render() {
     $("#titre").textContent = draft.id && ui.vue === "saisir" ? "Modifier" : TITRES[ui.vue];
     document.querySelectorAll(".nav button").forEach((b) => b.setAttribute("aria-current", b.dataset.vue === ui.vue ? "page" : "false"));
     const v = $("#vue");
-    v.innerHTML = { saisir: vueSaisir, journal: vueJournal, mois: vueMois, reglages: vueReglages, aide: vueAide }[ui.vue]();
+    v.innerHTML = { saisir: vueSaisir, journal: vueJournal, mois: vueMois, paie: vuePaie, reglages: vueReglages, aide: vueAide }[ui.vue]();
     if (ui.vue === "saisir") majApercu();
     renderBandeau();
   }
@@ -143,6 +163,13 @@
     const jours = state.lastBackup ? C.dayNum(C.todayIso()) - C.dayNum(state.lastBackup.slice(0, 10)) : null;
     if (state.entries.length >= 5 && (jours == null || jours > 30))
       msgs.push(`<div class="bandeau">${jours == null ? "Aucune sauvegarde pour l'instant" : `Dernière sauvegarde il y a ${jours} jours`} : vos données ne sont que sur cet appareil. <button class="lien" data-act="sauvegarder">Sauvegarder</button></div>`);
+    if (state.paie.profil.actif && ui.vue !== "paie") {
+      const t = C.todayIso(), mk = +t.slice(8) <= 15 ? Paie.decaler(t.slice(0, 7), -1) : t.slice(0, 7), x = Paie.bilan(state, mk);
+      if (x.phase === "ouverte" && !x.decl) msgs.push(`<div class="bandeau">Actualisation de ${nomMois(mk)} ouverte jusqu'au ${C.dateCourte(x.ech.cloture)}${t <= x.ech.fin ? ", mais le mois n'est pas terminé" : ` : ${x.total.hSaisies} h et ${C.fmtNb(x.total.saisi)} € à saisir${x.bloquants ? ", avec des points à vérifier" : ""}`}. <button class="lien" data-act="voirPaie" data-val="${mk}">Voir</button></div>`);
+      const pr = Paie.decaler(t.slice(0, 7), -1), y = mk === pr ? x : Paie.bilan(state, pr);
+      if (y.decl && y.ecarts.length) msgs.push(`<div class="bandeau rouge">Votre déclaration de ${nomMois(pr)} ne correspond plus à vos données. <button class="lien" data-act="voirPaie" data-val="${pr}">Voir</button></div>`);
+      if (y.decl && y.aJustifier.length && +t.slice(8) >= 15) msgs.push(`<div class="bandeau rouge">${y.aJustifier.length} justificatif(s) de ${nomMois(pr)} à envoyer avant le ${C.dateCourte(y.ech.justificatif)}. <button class="lien" data-act="voirPaie" data-val="${pr}">Voir</button></div>`);
+    }
     b.innerHTML = msgs.join("");
   }
 
@@ -184,6 +211,7 @@
       <h2>Où</h2>
       <label class="champ"><span>Lieu / employeur</span><input type="text" data-f="lieu" value="${esc(d.lieu)}" list="liste-lieux" autocomplete="off" enterkeyhint="next" placeholder="ex. École Jean-Moulin"></label>
       <datalist id="liste-lieux">${lieux.map((l) => `<option value="${esc(l)}">`).join("")}</datalist>
+      <div id="champ-contrat"></div>
     </section>
 
     <section class="carte">
@@ -234,8 +262,20 @@
     <div class="barre"><div id="resume" class="resume"></div><button type="button" class="btn prim" data-act="enregistrer" id="btn-enr">${d.id ? "Enregistrer la modification" : "Enregistrer"}</button></div>`;
   }
 
+  // Liste des contrats de l'employeur saisi, reconstruite seulement si elle change
+  function majContrat() {
+    const z = $("#champ-contrat"); if (!z) return;
+    const cle = Paie.employeur(state.paie, draft.lieu).cle, d = draft.date;
+    const l = state.paie.contrats.filter((c) => c.id === draft.contratId || Paie.employeur(state.paie, c.lieu).cle === cle)
+      .sort((a, b) => b.du.localeCompare(a.du)).filter((c, i) => i < 30 || c.id === draft.contratId || (d >= c.du && (!c.au || d <= c.au)));
+    const sig = l.map((c) => c.id).join() + "|" + draft.contratId;
+    if (z.dataset.sig === sig) return;
+    z.dataset.sig = sig;
+    z.innerHTML = l.length ? `<label class="champ"><span>Contrat</span><select data-f="contratId"><option value="">Automatique, selon la date</option>${l.map((c) => `<option value="${esc(c.id)}" ${c.id === draft.contratId ? "selected" : ""}>${esc(Paie.libelle(c))} (${C.dateCourte(c.du).slice(0, 5)}${c.au ? " → " + C.dateCourte(c.au).slice(0, 5) : ", en cours"})</option>`).join("")}</select></label>` : "";
+  }
   function majApercu() {
     if (ui.vue !== "saisir") return;
+    majContrat();
     const s = state.settings, d = draft;
     const tj = $("#typejour");
     if (tj) {
@@ -335,7 +375,7 @@
       <span class="combien"><b>${droite}</b>${r.total ? `<small>${C.fmtEur(r.total)}</small>` : ""}</span></button>`;
   }
   function vueJournal() {
-    const calc = C.calculer(state);
+    const calc = calculer(state);
     const t = C.todayIso();
     const q = ui.recherche.trim().toLowerCase();
     let list = Object.values(calc.res);
@@ -364,7 +404,7 @@
   // ------------------------------------------------------------ écran Synthèse
   function tuile(lab, val, cls) { return `<div class="tuile ${cls || ""}"><small>${lab}</small><b>${val}</b></div>`; }
   function vueMois() {
-    const calc = C.calculer(state), s = calc.settings, y = ui.y, m = ui.m;
+    const calc = calculer(state), s = calc.settings, y = ui.y, m = ui.m;
     const tete = `<div class="mois-nav">
         <button type="button" class="rond" data-act="moisPrec" aria-label="Précédent">${ico("gauche")}</button>
         <strong>${ui.moisMode === "mois" ? `${C.MOIS[m - 1]} ${y}` : `Année ${y}`}</strong>
@@ -439,7 +479,7 @@
   }
 
   async function jourCalendrier(iso) {
-    const calc = C.calculer(state);
+    const calc = calculer(state);
     const rs = Object.values(calc.res).filter((r) => r.e.date === iso).sort((a, b) => (a.e.debut || "").localeCompare(b.e.debut || ""));
     const tj = C.typeJour(iso, state.settings);
     const r = await modal({
@@ -452,7 +492,7 @@
   }
 
   async function payerMois() {
-    const calc = C.calculer(state), y = ui.y, m = ui.m, pref = `${y}-${C.pad(m)}`;
+    const calc = calculer(state), y = ui.y, m = ui.m, pref = `${y}-${C.pad(m)}`;
     const cand = Object.values(calc.res).filter((r) => r.e.date.startsWith(pref) && r.e.statut !== "Prévu" && !r.e.paye && r.total > 0);
     const lieux = [...new Set(cand.map((r) => (r.e.lieu || "").trim() || "(sans lieu)"))];
     const r = await modal({
@@ -473,6 +513,245 @@
     save(); render(); toast(`${n} intervention(s) marquée(s) payée(s).`, true);
   }
 
+  // ------------------------------------------------------------ écran Paie
+  const nomMois = (mk) => { const [y, m] = mk.split("-").map(Number); return `${C.MOIS[m - 1]} ${y}`; };
+  const listeAlertes = (l) => l.length ? `<ul class="al">${l.map((a) => `<li class="${a.bloquant ? "bloq" : ""}">${esc(a.t)}</li>`).join("")}</ul>` : "";
+  const dates = (u) => (u.du === u.au ? `le ${C.dateCourte(u.du)}` : `du ${C.dateCourte(u.du)} au ${C.dateCourte(u.au)}`);
+  function texteEcart(e) {
+    const f = (l) => `${l.nom}, ${dates(l)} : ${l.h} h et ${l.brut} €`;
+    if (e.type === "manquant") return `Non déclaré : ${f(e.apres)}`;
+    if (e.type === "en trop") return `Déclaré, mais absent maintenant : ${f(e.avant)}`;
+    return `À corriger : ${f(e.avant)} déclarés, maintenant ${dates(e.apres)} : ${e.apres.h} h et ${e.apres.brut} €`;
+  }
+  function carteUnite(u) {
+    const l = { h: Paie.ent(u.heures), brut: Paie.ent(u.declarer) };
+    return `<div class="unite ${u.alertes.some((a) => a.bloquant) ? "a" : ""}">
+      <div class="u-tete"><span><b>${esc(u.nom)}</b><small>${esc(u.titre)}</small></span><span class="badge ${u.estime ? "prevu" : "paye"}">${u.estime ? "estimé" : "bulletin"}</span></div>
+      <div class="u-val"><span><small>Période</small><b>${dates(u)}</b></span><span><small>Heures</small><b>${l.h}</b></span><span><small>Brut</small><b>${C.fmtNb(l.brut)} €</b></span></div>
+      <p class="aide">Exact : ${C.fmtNb(u.heures)} h et ${C.fmtEur(u.declarer)}. Paie prévue : ${nomMois(u.paiement)}.</p>
+      ${listeAlertes(u.alertes)}
+      <div class="u-act">${u.contrat
+        ? `<button type="button" class="chip" data-act="bulletin" data-val="${esc(u.key)}">${u.reel ? "Modifier le bulletin" : "Saisir le bulletin"}</button><button type="button" class="chip" data-act="contrat" data-val="${esc(u.contrat.id)}">Contrat</button>`
+        : `<button type="button" class="chip" data-act="contratDepuis" data-val="${esc(u.key)}">Ajouter le contrat</button>`}</div></div>`;
+  }
+  function vuePaie() {
+    const mk = ui.paie, b = Paie.bilan(state, mk), p = state.paie, t = b.total, euro = C.fmtEur;
+    const net = (v, partiel) => (partiel ? (v ? `${euro(v)} +` : "–") : euro(v));
+    let html = `<div class="mois-nav"><button type="button" class="rond" data-act="paieMois" data-val="-1" aria-label="Mois précédent">${ico("gauche")}</button>
+      <strong>${nomMois(mk)}</strong><button type="button" class="rond" data-act="paieMois" data-val="1" aria-label="Mois suivant">${ico("droite")}</button></div>`;
+    if (!p.profil.actif) html += `<div class="bandeau">Importez votre profil de paie pour calculer avec les règles de votre employeur. Il reste sur cet appareil. <button class="lien" data-act="importerProfil">Importer le profil</button></div>`;
+    html += `<div class="tuiles">${tuile("Heures à saisir", `${t.hSaisies} h`)}${tuile("Brut à saisir", `${C.fmtNb(t.saisi)} €`)}
+      ${tuile("Net estimé du travail du mois", net(t.netPaye, t.netPartiel))}${tuile(`Net de la paie de ${C.MOIS[+mk.slice(5) - 1]}`, net(b.paye.netPaye, b.paye.partiel))}</div>`;
+
+    // déclaration
+    const D = C.dateCourte, close = b.phase === "close";
+    html += `<section class="carte"><h2>À déclarer à France Travail</h2>
+      <p><strong>${b.phase === "avant" ? `Actualisation ouverte à partir du ${D(b.ech.ouverture)}.` : close ? `Actualisation fermée depuis le ${D(b.ech.cloture)}.` : `Actualisation ouverte jusqu'au ${D(b.ech.cloture)}.`}</strong></p>
+      <p class="aide">Seul le travail effectué en ${nomMois(mk)} est compté, même s'il est payé plus tard. Le brut comprend les congés payés, mais pas l'indemnité de fin de contrat.</p>
+      ${listeAlertes(b.alertes)}
+      ${b.unites.length ? b.unites.map(carteUnite).join("") : `<p class="vide">Aucun travail effectué ce mois-ci.${b.phase === "ouverte" ? " Actualisez-vous quand même." : ""}</p>`}
+      ${b.vides.map((u) => `<div class="unite a"><b>${esc(u.nom)}</b> <small>${esc(u.titre)}, ${dates(u)}</small>${u.prevues ? `<p class="aide">${C.fmtH(u.prevues)} prévues, non comptées.</p>` : ""}${listeAlertes(u.alertes)}
+        <div class="u-act">${u.contrat ? `<button type="button" class="chip" data-act="bulletin" data-val="${esc(u.key)}">Saisir le bulletin</button><button type="button" class="chip" data-act="contrat" data-val="${esc(u.contrat.id)}">Contrat</button>` : ""}</div></div>`).join("")}
+      <p class="aide">Saisissez chaque ligne séparément, sans les additionner. Total de contrôle : <strong>${t.hSaisies} h et ${C.fmtNb(t.saisi)} €</strong> (exact : ${C.fmtNb(t.heures)} h et ${euro(t.declarer)}). Ajoutez aussi vos autres revenus ou situations : arrêt maladie, formation, pension…</p>
+      ${b.lignes.length ? `<button type="button" class="btn sec plein" data-act="copierDecl">Copier la déclaration</button>` : ""}`;
+    if (b.decl) {
+      html += `<div class="boite ${b.ecarts.length ? "rouge" : "vert"}"><strong>Déclaré le ${D(b.decl.date)}</strong>${b.ecarts.length
+        ? `<ul>${b.ecarts.map((e) => `<li>${esc(texteEcart(e))}</li>`).join("")}</ul><p>${close ? "La période est fermée : écrivez à votre conseiller ou appelez le 3949." : `Écrivez à France Travail avant le ${D(b.ech.cloture)} : une actualisation validée ne se corrige pas en ligne.`} N'ajoutez pas cet écart à un autre mois sans consigne écrite.</p>`
+        : "<p>Aucun écart avec les données actuelles.</p>"}</div>`;
+      if (b.aJustifier.length) html += `<div class="boite orange"><strong>${C.todayIso() >= b.ech.justificatif ? `Justificatifs à envoyer sans attendre (échéance : avant le ${D(b.ech.justificatif)})` : `Justificatifs à envoyer avant le ${D(b.ech.justificatif)}`}</strong><ul>${b.aJustifier.map((u) => `<li>${esc(u.titre)}, ${dates(u)}${u.estime ? " : bulletin attendu" : ""}</li>`).join("")}</ul><p>Sans justificatif, une avance peut être récupérée. Si le bulletin tarde, demandez une attestation à la paie et une réponse écrite à France Travail.</p></div>`;
+      html += `<div class="actions-sec dessus"><button type="button" class="btn sec" data-act="declarer">Modifier</button><button type="button" class="btn danger" data-act="annulerDecl">Effacer ce suivi</button></div>`;
+    } else if (b.phase !== "avant") html += `<button type="button" class="btn prim plein" data-act="declarer">Noter ce que j'ai déclaré</button><p class="aide">À faire après avoir validé sur le site de France Travail. L'appli n'envoie rien.</p>`;
+    html += "</section>";
+
+    // estimation du travail du mois
+    const d = [["Salaire, primes et majorations", euro(t.salaire)], ["Congés payés", euro(t.cp)], ["<b>Brut à déclarer (exact)</b>", `<b>${euro(t.declarer)}</b>`],
+      ["Indemnité de fin de contrat (non déclarée)", euro(t.ifc)], ["<b>Total brut</b>", `<b>${euro(t.brut)}</b>`], ["Net avant impôt", net(t.netAvant, t.netPartiel)], ["Net après impôt", net(t.netPaye, t.netPartiel)]];
+    const est = b.unites.filter((u) => u.estime && u.emp.profil), se = (k) => Paie.r2(est.reduce((x, u) => x + (u.est[k] || 0), 0));
+    html += `<section class="carte"><h2>Travail de ${nomMois(mk)}</h2><dl class="det">${d.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
+      ${est.length ? `<details><summary>Détail de la partie estimée</summary><dl class="det">${[["Salaire de base", "base"], ["Indemnité de sujétion", "sujetion"], ["Complément SMIC", "smic"], ["Dimanches et jours fériés", "dimanche"], ["Nuit", "nuit"], ["Revalorisation", "revalo"], ["Indemnité de fin de contrat", "ifc"], ["Congés payés", "cp"], ["Total brut", "brut"]].map(([l, k]) => `<dt>${l}</dt><dd>${euro(se(k))}</dd>`).join("")}</dl></details>` : ""}
+      ${t.netPartiel ? `<p class="aide">« + » : le net d'un autre employeur n'est pas compris.</p>` : ""}
+      <p class="aide">Le net réel peut varier selon le plafond de la Sécurité sociale, la mutuelle et le taux d'impôt.</p></section>`;
+
+    // paie attendue
+    html += `<section class="carte"><h2>Paie de ${nomMois(mk)}</h2>${b.payees.length ? `<table class="tab paie"><thead><tr><th>Travail</th><th>Brut</th><th>Net</th></tr></thead><tbody>
+      ${b.payees.map((u) => `<tr><td>${esc(u.titre)}<br><small>${dates(u)}${u.mois !== mk ? ` · <b>à déclarer en ${C.MOIS[+u.mois.slice(5) - 1]}</b>` : ""}</small></td><td>${euro(u.brut)}</td><td>${u.netPaye == null ? "–" : euro(u.netPaye)}${u.netReel ? "" : "<br><small>estimé</small>"}</td></tr>`).join("")}
+      <tr class="tot"><td>Total</td><td>${euro(b.paye.brut)}</td><td>${net(b.paye.netPaye, b.paye.partiel)}</td></tr></tbody></table>
+      ${b.paye.netAvant ? `<p class="aide">Net avant impôt : ${net(b.paye.netAvant, b.paye.partiel)}. Comparez le total avec vos virements.</p>` : ""}` : `<p class="aide">Aucune paie attendue ce mois-ci.</p>`}
+      <p class="aide">${p.profil.actif && p.profil.cloture ? `Un contrat terminé après le ${p.profil.cloture} est prévu sur la paie suivante. Cette date est déduite de vos bulletins : faites-la confirmer par la paie ou changez le mois dans le contrat.` : "Le mois de paiement peut être changé dans chaque contrat."}</p></section>`;
+
+    // ARE
+    html += `<section class="carte"><h2>ARE estimée pour ${nomMois(mk)}</h2>${b.are ? `<dl class="det"><dt>Déduction (70 % du brut)</dt><dd>${euro(b.are.deduction)}</dd><dt>Jours payés</dt><dd>${b.are.jours}</dd><dt><b>ARE brute estimée</b></dt><dd><b>${euro(b.are.montant)}</b></dd><dt>Si avance de 80 %</dt><dd>${euro(b.are.avance)}</dd></dl>
+      ${b.are.plafonne ? `<p class="aide">Limitée par le plafond de ${euro(b.are.plafond)} (ARE + salaire brut).</p>` : b.are.plafond == null ? `<p class="aide">Plafond non vérifié : ajoutez votre SJR dans Réglages.</p>` : ""}
+      ${b.bloquants || !t.saisi && b.vides.length ? `<p class="aide rouge-txt">Corrigez d'abord les points en rouge : le résultat peut changer.</p>` : ""}
+      <p class="aide">Hors retenues, impôt, différé, trop-perçu et arrêt de droits. Les jours non payés ne sont pas perdus, sous réserve de vos droits. France Travail fixe le montant définitif.</p>` : `<p class="aide">Ajoutez votre allocation journalière brute et votre SJR dans Réglages. Ils figurent sur votre notification de droits.</p><button type="button" class="btn sec plein" data-act="aller" data-val="reglages">Ouvrir les réglages</button>`}</section>`;
+
+    const cs = p.contrats.slice().sort((x, y) => y.du.localeCompare(x.du));
+    html += `<section class="carte"><h2>Mes contrats</h2>${cs.map((c) => `<button type="button" class="contrat" data-act="contrat" data-val="${esc(c.id)}"><span><b>${esc(Paie.libelle(c))}</b><small>${esc(c.lieu)}</small></span><span>${D(c.du)}${c.au ? (c.au !== c.du ? ` → ${D(c.au)}` : "") : " → en cours"}</span></button>`).join("") || `<p class="aide">Aucun contrat enregistré.</p>`}
+      <button type="button" class="btn sec plein" data-act="contrat" data-val="">Ajouter un contrat</button></section>`;
+    return html;
+  }
+
+  const champM = (id, lab, val, type, plus) => `<label class="champ"><span>${lab}</span><input id="${id}" type="${type || "text"}" ${type ? "" : 'inputmode="decimal"'} value="${esc(val == null ? "" : type ? val : numTxt(val))}" ${plus || ""}></label>`;
+  const val = (id) => { const e = $("#" + id); return e ? (e.type === "checkbox" ? e.checked : e.value.trim()) : ""; };
+  const erreurs = (l) => (l.length ? `<div class="boite rouge"><ul>${l.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "");
+
+  async function editerContrat(id, defaut) {
+    const ex = state.paie.contrats.find((c) => c.id === id);
+    let c = ex ? { ...ex } : { id: uid(), lieu: state.paie.profil.actif ? state.paie.profil.nom : "", numero: "", du: "", au: "", ifc: true, paiement: "", reels: {}, ...(defaut || {}) }, errs = [];
+    for (;;) {
+      const r = await modal({ titre: ex ? "Modifier le contrat" : "Ajouter un contrat", html: `${erreurs(errs)}
+        ${champM("k-lieu", "Employeur", c.lieu, "text", 'list="k-emps" autocomplete="off"')}<datalist id="k-emps">${[...new Set([state.paie.profil.nom, ...state.lieux.map((l) => l.nom)].filter(Boolean))].map((x) => `<option value="${esc(x)}">`).join("")}</datalist>
+        ${champM("k-num", "Numéro du contrat (facultatif)", c.numero, "text", 'autocomplete="off"')}
+        <div class="ligne2">${champM("k-du", "Du", c.du, "date")}${champM("k-au", "Au (vide si en cours)", c.au, "date")}</div>
+        ${champM("k-paie", "Mois de paiement (vide = automatique)", c.paiement, "month", 'placeholder="2026-12"')}
+        <label class="bascule"><input id="k-ifc" type="checkbox" ${c.ifc !== false ? "checked" : ""}><span>Indemnité de fin de contrat prévue</span></label>
+        <p class="aide">Décochez-la si elle n'est pas due, par exemple en cas d'embauche en CDI ou de contrat saisonnier.</p>`,
+        boutons: [["ok", "Enregistrer", "prim"], ...(ex ? [["sup", "Supprimer", "danger"]] : []), ["non", "Annuler", "sec"]],
+        lire: () => ({ lieu: val("k-lieu"), numero: val("k-num"), du: val("k-du"), au: val("k-au"), paiement: val("k-paie"), ifc: val("k-ifc") }) });
+      if (!r || r.action === "non") return;
+      if (r.action === "sup") {
+        const n = state.entries.filter((e) => e.contratId === id).length, nb = Object.keys(ex.reels || {}).length;
+        const o = await modal({ titre: "Supprimer ce contrat ?", html: `<p>${esc(Paie.libelle(ex))}${nb ? ` et ${nb} bulletin(s) saisi(s)` : ""}. ${n ? `${n} intervention(s) resteront dans le journal, sans ce contrat.` : "Le journal ne change pas."}</p>`, boutons: [["ok", "Supprimer", "danger"], ["non", "Annuler", "sec"]] });
+        if (o !== "ok") return;
+        snapshot("contrat"); state.paie.contrats = state.paie.contrats.filter((x) => x.id !== id);
+        for (const e of state.entries) if (e.contratId === id) { e.contratId = ""; e.updatedAt = Date.now(); }
+        if (draft.contratId === id) draft.contratId = "";
+        save(); render(); toast("Contrat supprimé.", true); return;
+      }
+      c = { ...c, ...r.valeurs, updatedAt: Date.now() };
+      errs = Paie.verifierContrat(c, state.paie.contrats);
+      const hors = Object.keys(c.reels || {}).filter((m) => c.du && (m < c.du.slice(0, 7) || (c.au && m > c.au.slice(0, 7) && !(m === Paie.decaler(c.au.slice(0, 7), 1) && c.au === Paie.echeances(c.au.slice(0, 7)).fin))));
+      if (!errs.length && hors.length) errs.push(`Un bulletin est enregistré pour ${hors.map(nomMois).join(", ")}, en dehors de ces dates.`);
+      if (errs.length) continue;
+      snapshot("contrat");
+      const i = state.paie.contrats.findIndex((x) => x.id === c.id);
+      if (i >= 0) state.paie.contrats[i] = c; else state.paie.contrats.push(c);
+      save(); render(); toast("Contrat enregistré.", true); return;
+    }
+  }
+
+  async function saisirBulletin(key) {
+    const u = Paie.unites(state).find((x) => x.key === key); if (!u || !u.contrat) return;
+    const R = u.reel; let x = R ? { ...R } : { heures: "", brut: "", ifc: "", cp: "", netAvant: "", netPaye: "", transmis: false }, errs = [];
+    for (;;) {
+      const r = await modal({ titre: `Bulletin : ${u.titre}, travail de ${nomMois(u.mois)}`, html: `${erreurs(errs)}
+        <p class="aide">Recopiez seulement ce qui concerne le travail de <strong>${nomMois(u.mois)}</strong>, même si le bulletin porte un autre mois. S'il regroupe plusieurs mois ou contrats, demandez le détail à la paie.</p>
+        ${champM("b-h", "Heures payées", x.heures, "", `placeholder="Saisies : ${C.fmtNb(u.h)}"`)}
+        ${champM("b-brut", "Total brut (€)", x.brut)}
+        <div class="ligne2">${champM("b-ifc", "Fin de contrat (€)", x.ifc)}${champM("b-cp", "Congés payés (€)", x.cp)}</div>
+        <div class="ligne2">${champM("b-av", "Net avant impôt (€)", x.netAvant)}${champM("b-net", "Net payé (€)", x.netPaye)}</div>
+        <label class="bascule"><input id="b-tr" type="checkbox" ${x.transmis ? "checked" : ""}><span>Bulletin transmis à France Travail</span></label>`,
+        boutons: [["ok", "Enregistrer", "prim"], ...(R ? [["sup", "Revenir à l'estimation", "danger"]] : []), ["non", "Annuler", "sec"]],
+        lire: () => ({ heures: val("b-h"), brut: val("b-brut"), ifc: val("b-ifc"), cp: val("b-cp"), netAvant: val("b-av"), netPaye: val("b-net"), transmis: val("b-tr") }) });
+      if (!r || r.action === "non") return;
+      const c = state.paie.contrats.find((k) => k.id === u.contrat.id); if (!c) return;
+      if (r.action === "sup") { snapshot("bulletin"); const reels = { ...c.reels }; delete reels[u.mois]; c.reels = reels; c.updatedAt = Date.now(); save(); render(); toast("Bulletin retiré. L'estimation est de nouveau utilisée.", true); return; }
+      const v = r.valeurs, N = { ...v, heures: C.parseDuree(v.heures), brut: parseNum(v.brut), ifc: parseNum(v.ifc), cp: parseNum(v.cp), netAvant: parseNum(v.netAvant), netPaye: parseNum(v.netPaye) };
+      x = v; errs = Paie.verifierReel(N);
+      if (errs.length) continue;
+      snapshot("bulletin"); c.reels = { ...(c.reels || {}), [u.mois]: N }; c.updatedAt = Date.now();
+      save(); render(); toast(`Bulletin enregistré : ${C.fmtEur(N.brut - N.ifc)} à déclarer.`, true); return;
+    }
+  }
+
+  async function noterDeclaration() {
+    const mk = ui.paie, b = Paie.bilan(state, mk), t = C.todayIso();
+    if (b.phase === "avant") return;
+    const bloq = [...b.alertes, ...b.unites.flatMap((u) => u.alertes), ...b.vides.flatMap((u) => u.alertes)].filter((a) => a.bloquant);
+    const base = b.decl ? b.decl.lignes : b.lignes, plus = b.decl ? b.ecarts.filter((e) => e.type === "manquant").map((e) => e.apres) : [];
+    let L = [...base.map((l) => ({ ...l, ok: true })), ...plus.map((l) => ({ ...l, ok: false }))];
+    let date = b.decl ? b.decl.date : b.phase === "ouverte" ? t : "", errs = [];
+    for (;;) {
+      const r = await modal({ titre: `Ce que j'ai déclaré pour ${nomMois(mk)}`, html: `${erreurs(errs)}
+        ${!b.decl && bloq.length ? `<div class="boite orange"><strong>À vérifier</strong>${listeAlertes(bloq)}</div>` : ""}
+        <p>Reprenez <strong>exactement</strong> le récapitulatif de France Travail. Décochez ce que vous n'avez pas déclaré.</p>
+        ${champM("d-date", "Date de validation", date, "date", `min="${b.ech.ouverture}" max="${t < b.ech.cloture ? t : b.ech.cloture}"`)}
+        ${L.map((l, i) => `<fieldset class="decl"><label class="bascule"><input type="checkbox" id="d-ok${i}" ${l.ok ? "checked" : ""}><span>${esc(l.nom)}, ${dates(l)}</span></label>
+          <div class="ligne2">${champM("d-h" + i, "Heures", l.h)}${champM("d-b" + i, "Brut (€)", l.brut)}</div></fieldset>`).join("") || "<p>Aucune activité déclarée.</p>"}
+        <p class="aide">L'appli comparera ensuite ces chiffres avec vos nouvelles saisies et vos bulletins.</p>`,
+        boutons: [["ok", "Enregistrer", "prim"], ["non", "Annuler", "sec"]],
+        lire: () => ({ date: val("d-date"), l: L.map((l, i) => ({ ok: val("d-ok" + i), h: val("d-h" + i), brut: val("d-b" + i) })) }) });
+      if (!r || r.action !== "ok") return;
+      date = r.valeurs.date; L = L.map((l, i) => ({ ...l, ...r.valeurs.l[i] })); errs = [];
+      if (!C.isIso(date) || date < b.ech.ouverture || date > b.ech.cloture || date > t) errs.push(`La date doit être comprise entre le ${C.dateCourte(b.ech.ouverture)} et le ${C.dateCourte(b.ech.cloture)}, sans être dans le futur.`);
+      const lignes = L.filter((l) => l.ok).map(({ ok, ...l }) => ({ ...l, h: parseNum(l.h), brut: parseNum(l.brut) }));
+      if (lignes.some((l) => !(l.h !== "" && l.h >= 0 && Number.isInteger(l.h)) || !(l.brut !== "" && l.brut >= 0 && Number.isInteger(l.brut)))) errs.push("Les heures et les montants déclarés sont des nombres entiers.");
+      if (errs.length) continue;
+      snapshot("déclaration"); state.paie.declarations[mk] = { date, lignes, maj: Date.now() };
+      save(); render(); toast("Déclaration notée. Rien n'a été envoyé à France Travail.", true); return;
+    }
+  }
+  async function copierDeclaration() {
+    const b = Paie.bilan(state, ui.paie), txt = (b.bloquants ? "À VÉRIFIER AVANT DE DÉCLARER\n" : "") + Paie.texte(b);
+    try { await navigator.clipboard.writeText(txt); toast(b.bloquants ? "Copié, mais des points restent à vérifier." : "Déclaration copiée."); }
+    catch (e) { await modal({ titre: "À copier", html: `<textarea rows="9" readonly>${esc(txt)}</textarea>`, boutons: [["ok", "Fermer", "prim"]] }); }
+  }
+  async function lireProfil(file) {
+    let o; try { o = JSON.parse(await file.text()); } catch (e) { o = null; }
+    if (o && o.app === "suivi-remplacements") { await restaurer(file); return; }
+    await appliquerProfil(o);
+  }
+  async function appliquerProfil(o) {
+    const err = Paie.validerProfil(o);
+    if (err) { await modal({ titre: "Import impossible", html: `<p>${esc(err)}</p>`, boutons: [["ok", "Compris", "prim"]] }); return; }
+    const f = Paie.importerProfil(state, o), i = f.info;
+    const r = await modal({ titre: `Importer « ${o.profil.nom || "profil de paie"} » ?`, html: `<ul><li>${state.paie.profil.actif ? "Le profil et les barèmes actuels seront <strong>remplacés</strong>. Votre taux d'impôt sera gardé." : "Le profil de paie sera activé."}</li>
+      <li>${i.contrats} contrat(s) ajouté(s)${i.contratsGardes ? `, ${i.contratsGardes} déjà présent(s) et non modifié(s)` : ""}.</li><li>${i.entries} intervention(s) ajoutée(s).</li>
+      ${i.ignorees.length ? `<li><strong>Déjà saisi le ${i.ignorees.map(C.dateCourte).join(", ")}</strong> : l'intervention du fichier n'est pas ajoutée. Vérifiez la vôtre.</li>` : ""}</ul><p>Tout reste sur cet appareil.</p>`,
+      boutons: [["ok", "Importer", "prim"], ["non", "Annuler", "sec"]] });
+    if (r !== "ok") return;
+    snapshot("import"); state = f.state; save(); ui.vue = "paie"; history.replaceState(null, "", "#paie"); render(); window.scrollTo(0, 0);
+    toast("Profil de paie importé.", true);
+  }
+
+  // Réglages de paie : chemin « profil.pas », « are.aj », « v.0.point »…
+  function cheminPaie(ch) { const p = ch.split("."); return p[0] === "v" ? [state.paie.profil.versions[+p[1]], p[2]] : [state.paie[p[0]], p[1]]; }
+  function champPaie(ch, lab, type, aide) {
+    const [o, k] = cheminPaie(ch), v = o[k];
+    if (type === "oui") return `<label class="bascule"><input type="checkbox" data-p="${ch}" ${v ? "checked" : ""}><span>${lab}</span></label>${aide ? `<p class="aide">${aide}</p>` : ""}`;
+    const t = type === "texte" ? v : numTxt(type === "pct" ? Math.round(v * 1e6) / 1e4 : v), unite = { pct: "%", eur: "€", j: "jours", jour: "du mois", pts: "points/h", h: "h" }[type] || "";
+    return `<label class="champ"><span>${lab}</span><span class="avec-unite"><input type="text" ${type === "texte" ? "" : 'inputmode="decimal"'} data-p="${ch}" data-t="${type}" value="${esc(t)}">${unite ? `<i>${unite}</i>` : ""}</span></label>${aide ? `<p class="aide">${aide}</p>` : ""}`;
+  }
+  function reglagesPaie() {
+    const f = state.paie.profil;
+    return `<section class="carte"><h2>Profil de paie</h2>
+      <p class="aide">Les règles de votre employeur servent à estimer vos bulletins. Elles restent sur cet appareil.</p>
+      <button type="button" class="btn ${f.actif ? "sec" : "prim"} plein" data-act="importerProfil">Importer un profil</button><input type="file" id="fichier-profil" accept=".json,application/json" hidden>
+      ${champPaie("profil.actif", "Utiliser ce profil", "oui")}
+      ${champPaie("profil.nom", "Employeur", "texte")}
+      ${champPaie("profil.lieux", "Autres noms et lieux de cet employeur", "texte", "Séparez-les par des virgules. Exemple : le nom d'un foyer ou d'un groupe.")}
+      ${champPaie("profil.tous", "Tous mes remplacements sont chez cet employeur", "oui", "À cocher seulement si vous n'avez aucun autre employeur.")}
+      ${champPaie("profil.cloture", "Dernier jour payé le mois même", "jour", "Un contrat terminé après ce jour passe sur la paie suivante. 0 = toujours le mois même.")}
+      <div class="ligne2">${champPaie("profil.ifc", "Fin de contrat", "pct")}${champPaie("profil.cp", "Congés payés", "pct")}</div>
+      ${champPaie("profil.pas", "Votre taux d'impôt", "pct", "Modifiez-le dès que votre bulletin ou impots.gouv.fr indique un nouveau taux.")}
+      <div class="ligne2">${champPaie("profil.tauxNet", "Net avant impôt / brut", "pct")}${champPaie("profil.tauxImposable", "Net imposable / brut", "pct")}</div>
+      <h3>Barèmes</h3><p class="aide">Si le SMIC, le point ou le coefficient change, ajoutez un barème à sa date : les mois passés ne changeront pas.</p>
+      ${f.versions.map((v, i) => `<details ${i === f.versions.length - 1 ? "open" : ""}><summary>À partir du ${C.dateCourte(v.du)}</summary>
+        <div class="ligne2">${champPaie(`v.${i}.point`, "Valeur du point", "eur")}${champPaie(`v.${i}.coef`, "Coefficient", "nb")}</div>
+        <div class="ligne2">${champPaie(`v.${i}.smic`, "SMIC horaire", "eur")}${champPaie(`v.${i}.base`, "Heures par mois", "h")}</div>
+        <div class="ligne2">${champPaie(`v.${i}.sujetion`, "Sujétion", "pct")}${champPaie(`v.${i}.revalo`, "Revalorisation / mois", "eur")}</div>
+        <div class="ligne2">${champPaie(`v.${i}.ptsDim`, "Dimanche et férié", "pts")}${champPaie(`v.${i}.nuit`, "Majoration de nuit / h", "eur")}</div>
+        ${f.versions.length > 1 ? `<button type="button" class="lien" data-act="supVersion" data-val="${i}">Supprimer ce barème</button>` : ""}</details>`).join("")}
+      <button type="button" class="btn sec plein" data-act="ajoutVersion">Nouveau barème</button></section>
+      <section class="carte"><h2>ARE et autres employeurs</h2>
+      <div class="ligne2">${champPaie("are.aj", "ARE journalière brute", "eur")}${champPaie("are.sjr", "SJR", "eur")}</div>
+      ${champPaie("are.jours", "Jours indemnisables dans le mois", "j", "30 pour un mois complet. Réduisez ce nombre en cas d'arrêt maladie, de différé ou de droits presque épuisés.")}
+      <div class="ligne2">${champPaie("autres.ifc", "Fin de contrat", "pct")}${champPaie("autres.cp", "Congés payés", "pct")}</div>
+      <p class="aide">Ces deux taux servent pour les autres employeurs. Mettez 0 si l'indemnité n'est pas versée ou est déjà comprise dans le taux horaire.</p></section>`;
+  }
+  async function ajouterVersion() {
+    const l = state.paie.profil.versions, der = l[l.length - 1]; let date = `${+C.todayIso().slice(0, 4) + 1}-01-01`, errs = [];
+    for (;;) {
+      const r = await modal({ titre: "Nouveau barème", html: `${erreurs(errs)}${champM("v-du", "À partir du", date, "date")}<p class="aide">Les valeurs du dernier barème seront recopiées. Modifiez ensuite celles qui changent.</p>`, boutons: [["ok", "Ajouter", "prim"], ["non", "Annuler", "sec"]], lire: () => ({ du: val("v-du") }) });
+      if (!r || r.action !== "ok") return;
+      date = r.valeurs.du;
+      errs = !C.isIso(date) ? ["Date invalide."] : l.some((v) => v.du === date) ? ["Un barème existe déjà à cette date."] : [];
+      if (errs.length) continue;
+      snapshot("barème"); l.push({ ...(l.filter((v) => v.du < date).pop() || der), du: date }); l.sort((a, b) => a.du.localeCompare(b.du));
+      save(); render(); toast("Barème ajouté. Mettez à jour ses valeurs.", true); return;
+    }
+  }
+
   // ------------------------------------------------------------ écran Réglages
   function champReglage(k, lab, type, aide) {
     const v = state.settings[k];
@@ -481,8 +760,9 @@
     return `<label class="champ"><span>${lab}</span><span class="avec-unite"><input type="${type === "time" ? "time" : "text"}" ${type === "time" ? "" : 'inputmode="decimal"'} data-s="${k}" data-t="${type}" value="${esc(val)}">${type === "pct" ? "<i>%</i>" : type === "eur" ? "<i>€</i>" : type === "h" ? "<i>h</i>" : type === "j" ? "<i>jours</i>" : type === "km" ? "<i>€/km</i>" : ""}</span></label>${aide ? `<p class="aide">${aide}</p>` : ""}`;
   }
   function vueReglages() {
-    return `
-    <section class="carte"><h2>Rémunération</h2>
+    return `${reglagesPaie()}
+    <section class="carte"><h2>Rémunération hors profil</h2>
+      ${state.paie.profil.actif ? `<p class="aide">Ces taux ne s'appliquent pas à ${esc(state.paie.profil.nom || "l'employeur du profil")}, qui utilise le profil de paie.</p>` : ""}
       ${champReglage("taux", "Taux horaire brut habituel", "eur", "Un taux propre à un lieu (plus bas) ou à une intervention prend le dessus.")}
       ${champReglage("forfait", "Forfait par jour remplacé", "eur", "Si vous êtes payé à la journée. Laissez 0 sinon.")}
       ${champReglage("majSam", "Majoration du samedi", "pct")}
@@ -542,6 +822,11 @@
       <p>L'appli retient votre dernier lieu et vos derniers horaires : pour un remplacement semblable, il suffit souvent de changer la date.</p>
       <p>Les nombres d'heures s'écrivent comme vous voulez : 7h30, 7:30, 7,5 ou 450min.</p>
       <p>Pour une période, cochez « Plusieurs jours », indiquez la date de fin et les jours de la semaine (samedi et dimanche compris si besoin). Les jours fériés sont inclus, sauf si vous décochez.</p></section>
+    <section class="carte"><h2>Paie et France Travail</h2>
+      <p>L'onglet Paie sépare deux choses : ce que vous <strong>déclarez</strong> (le mois où vous avez travaillé) et ce que vous <strong>recevez</strong> (le mois de la paie). Un travail payé plus tard n'est donc déclaré qu'une fois.</p>
+      <p>Créez un contrat pour chaque CDD et saisissez vos heures. À l'arrivée du bulletin, recopiez ses montants : ils remplacent l'estimation. Après votre actualisation, touchez « Noter ce que j'ai déclaré ». L'appli signalera ensuite les oublis et les écarts.</p>
+      <p>Les heures faites après minuit comptent au lendemain. Pour un travail en internat, saisissez les heures <strong>payées</strong> si elles diffèrent du temps de présence.</p>
+      <p>Non calculés : heures supplémentaires, 1er mai, absences, maladie, acomptes et frais. Si c'est votre cas, utilisez le montant donné par la paie. L'appli n'envoie rien à France Travail.</p></section>
     <section class="carte"><h2>Week-ends et jours fériés</h2>
       <p>Toujours acceptés. L'appli reconnaît seule les samedis, dimanches et les 11 jours fériés (Pâques, Ascension et Pentecôte recalculés chaque année, option Alsace-Moselle) et applique les majorations prévues dans Réglages.</p></section>
     <section class="carte"><h2>Comment les jours sont comptés</h2>
@@ -625,30 +910,32 @@
   }
   async function exporterCsv() {
     if (!state.entries.length) { toast("Rien à exporter pour l'instant."); return; }
-    await partagerOuTelecharger(`remplacements-${C.todayIso()}.csv`, C.csv(state, C.calculer(state)), "text/csv;charset=utf-8");
+    await partagerOuTelecharger(`remplacements-${C.todayIso()}.csv`, C.csv(state, calculer(state)), "text/csv;charset=utf-8");
   }
   async function restaurer(file) {
     let obj;
     try { obj = JSON.parse(await file.text()); } catch (e) { await modal({ titre: "Fichier illisible", html: "<p>Ce fichier n'est pas une sauvegarde valide.</p>", boutons: [["ok", "Compris", "prim"]] }); return; }
-    const err = C.validerSauvegarde(obj);
+    if (obj && obj.app === "suivi-remplacements-profil") { await appliquerProfil(obj); return; }
+    const err = C.validerSauvegarde(obj) || Paie.validerPaie(obj.paie);
     if (err) { await modal({ titre: "Restauration impossible", html: `<p>${esc(err)}</p>`, boutons: [["ok", "Compris", "prim"]] }); return; }
     const r = await modal({ titre: "Restaurer la sauvegarde", html: `<p>Le fichier contient <strong>${obj.entries.length} intervention(s)</strong>${obj.exporte ? ` (sauvegarde du ${C.dateCourte(obj.exporte.slice(0, 10))})` : ""}. Cet appareil en a ${state.entries.length}.</p>
       <p><strong>Fusionner</strong> garde tout et ajoute ce qui manque. <strong>Remplacer</strong> efface ce qui est sur cet appareil.</p>`,
       boutons: [["fusion", "Fusionner", "prim"], ["remplacer", "Remplacer", "danger"], ["non", "Annuler", "sec"]] });
     if (r === "fusion") {
       snapshot("restauration");
-      const f = C.fusionner(state, obj); state = { ...state, ...f.state }; save(); render();
+      const f = C.fusionner(state, obj); state = { ...state, ...f.state, paie: obj.paie ? Paie.fusionner(state.paie, obj.paie) : state.paie }; save(); render();
       toast(`${f.ajout} ajoutée(s), ${f.maj} mise(s) à jour.`, true);
     } else if (r === "remplacer") {
       const ok = await modal({ titre: "Vraiment remplacer ?", html: `<p>Les ${state.entries.length} intervention(s) de cet appareil seront remplacées par celles du fichier.</p>`, boutons: [["ok", "Remplacer", "danger"], ["non", "Annuler", "sec"]] });
       if (ok !== "ok") return;
       snapshot("restauration");
-      state = { ...blank(), ...obj, settings: { ...C.DEFAULT_SETTINGS, ...(obj.settings || {}) }, prefs: obj.prefs || {} };
+      // une ancienne sauvegarde sans partie « paie » n'efface pas les contrats ni le profil
+      state = { ...blank(), ...obj, settings: { ...C.DEFAULT_SETTINGS, ...(obj.settings || {}) }, prefs: obj.prefs || {}, paie: Paie.normaliser(obj.paie || state.paie) };
       delete state.exporte; save(); render(); toast("Sauvegarde restaurée.", true);
     }
   }
   async function toutEffacer() {
-    const r = await modal({ titre: "Tout effacer ?", html: `<p>Les ${state.entries.length} intervention(s), vos lieux, indisponibilités et réglages seront effacés de cet appareil.</p><p>Faites d'abord une sauvegarde si vous voulez pouvoir revenir en arrière.</p>`,
+    const r = await modal({ titre: "Tout effacer ?", html: `<p>Les ${state.entries.length} intervention(s), vos contrats, bulletins, déclarations, lieux, indisponibilités et réglages seront effacés de cet appareil.</p><p>Faites d'abord une sauvegarde si vous voulez pouvoir revenir en arrière.</p>`,
       boutons: [["sauver", "Sauvegarder d'abord", "prim"], ["ok", "Tout effacer", "danger"], ["non", "Annuler", "sec"]] });
     if (r === "sauver") { await sauvegarder(); return; }
     if (r !== "ok") return;
@@ -695,6 +982,21 @@
         break;
       }
       case "annuler": annuler(); break;
+      case "paieMois": ui.paie = Paie.decaler(ui.paie, +val); render(); window.scrollTo(0, 0); break;
+      case "voirPaie": ui.paie = val; aller("paie"); break;
+      case "bulletin": saisirBulletin(val); break;
+      case "contrat": editerContrat(val); break;
+      case "contratDepuis": { const u = Paie.unites(state).find((x) => x.key === val); if (u) editerContrat("", { lieu: u.nom === "(sans employeur)" ? "" : u.nom, du: u.du, au: u.au }); break; }
+      case "declarer": noterDeclaration(); break;
+      case "annulerDecl": {
+        const r = await modal({ titre: "Effacer ce suivi ?", html: "<p>Seule la note dans l'appli est effacée. Votre déclaration à France Travail ne change pas.</p>", boutons: [["ok", "Effacer", "danger"], ["non", "Annuler", "sec"]] });
+        if (r === "ok") { snapshot("déclaration"); delete state.paie.declarations[ui.paie]; save(); render(); toast("Suivi effacé.", true); }
+        break;
+      }
+      case "copierDecl": copierDeclaration(); break;
+      case "importerProfil": { let f = $("#fichier-profil"); if (!f) { aller("reglages"); f = $("#fichier-profil"); } f.click(); break; }
+      case "ajoutVersion": ajouterVersion(); break;
+      case "supVersion": { const v = state.paie.profil.versions[+val]; const r = await modal({ titre: "Supprimer ce barème ?", html: `<p>Barème à partir du ${C.dateCourte(v.du)}. Les estimations concernées utiliseront un autre barème.</p>`, boutons: [["ok", "Supprimer", "danger"], ["non", "Annuler", "sec"]] }); if (r === "ok") { snapshot("barème"); state.paie.profil.versions.splice(+val, 1); save(); render(); toast("Barème supprimé.", true); } break; }
       case "aller": aller(val); break;
       case "filtre": ui.filtre = val; render(); break;
       case "moisPrec": if (ui.moisMode === "annee") ui.y--; else if (--ui.m < 1) { ui.m = 12; ui.y--; } render(); break;
@@ -743,6 +1045,19 @@
   });
   document.addEventListener("change", async (ev) => {
     const el = ev.target;
+    if (el.id === "fichier-profil" && el.files && el.files[0]) { const f = el.files[0]; el.value = ""; await lireProfil(f); return; }
+    if (el.dataset.p) {
+      const [o, k] = cheminPaie(el.dataset.p), t = el.dataset.t;
+      if (el.type === "checkbox") { o[k] = el.checked; save(); render(); toast("Réglage enregistré."); return; }
+      if (t === "texte") o[k] = el.value.trim();
+      else {
+        let v = parseNum(el.value); if (v === "") v = 0;
+        const max = t === "pct" ? 100 : t === "jour" || (t === "j") ? 31 : Infinity;
+        if (Number.isNaN(v) || v < 0 || v > max || ((t === "jour" || t === "j") && !Number.isInteger(v))) { toast("Valeur invalide."); el.value = numTxt(t === "pct" ? Math.round(o[k] * 1e6) / 1e4 : o[k]); return; }
+        o[k] = t === "pct" ? Math.round(v * 1e4) / 1e6 : v;
+      }
+      save(); toast("Réglage enregistré."); return;
+    }
     if (el.id === "fichier" && el.files && el.files[0]) { await restaurer(el.files[0]); el.value = ""; return; }
     if (el.dataset.f && el.type === "checkbox") { draft[el.dataset.f] = el.checked; if (el.dataset.f === "repeter" && el.checked && !draft.au) draft.au = ""; render(); return; }
     if (el.dataset.s) {
