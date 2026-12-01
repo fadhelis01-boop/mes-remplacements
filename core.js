@@ -444,8 +444,8 @@
   // ---------------------------------------------------------------- appli ouverte deux fois
   // Fusion à trois : « base » = dernière version commune, « mien » = cette fenêtre, « autre » = l'autre fenêtre.
   // Une modification l'emporte sur une suppression. Sans base, rien n'est supprimé (simple réunion).
-  const CLES = { entries: (x) => x.id, contrats: (x) => x.id, lieux: (x) => x.id, versions: (x) => x.du, indispo: (x) => `${x.du}|${x.au}|${x.motif || ""}` };
-  const BLOCS = ["entries", "reels", "declarations"]; // leurs éléments ne sont jamais mélangés champ par champ
+  const CLES = { corbeille: (x) => x.cle, entries: (x) => x.id, contrats: (x) => x.id, lieux: (x) => x.id, versions: (x) => x.du, indispo: (x) => `${x.du}|${x.au}|${x.motif || ""}` };
+  const BLOCS = ["entries", "reels", "declarations", "corbeille"]; // leurs éléments ne sont jamais mélangés champ par champ
   const objet = (x) => !!x && typeof x === "object" && !Array.isArray(x);
   const canon = (x) => JSON.stringify(x, (k, v) => (objet(v) ? Object.fromEntries(Object.keys(v).sort().map((z) => [z, v[z]])) : v));
   const pareil = (a, b) => a === b || canon(a) === canon(b);
@@ -482,6 +482,7 @@
   }
   // « complet » contient-il un élément absent de « partiel » ?
   function ilManque(complet, partiel, nom) {
+    if (nom === "corbeille") return false;
     if (CLES[nom] && Array.isArray(complet)) {
       const p = new Map((Array.isArray(partiel) ? partiel : []).map((x) => [CLES[nom](x), x]));
       return complet.some((x) => !p.has(CLES[nom](x)) || (nom === "contrats" && ilManque(x.reels || {}, p.get(CLES[nom](x)).reels || {}, "reels")));
@@ -492,6 +493,7 @@
   }
 
   const Core = {
+    MOTEUR: "2.2.0",
     DEFAULT_SETTINGS, JOURS, JOURS_COURTS, MOIS, pad, isIso, dayNum, isoFromNum, addDays, weekday, mondayOf, todayIso, yearOf, monthKey,
     daysInMonth, dateLongue, dateCourte, paques, feries, ferie, typeJour, parseHeure, parseDuree, hm, plage, mesure, bloquants,
     calculer, isIndispo, syntheseMois, syntheseAnnee, parLieu, joursOuvres, semaines, datesPeriode, fmtNb, fmtH, fmtEur, fmtJ,

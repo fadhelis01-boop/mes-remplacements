@@ -40,5 +40,15 @@ r = F(avec((x) => x.entries.shift()), B(), avec((x) => { x.entries.shift(); x.en
 eq("annuler une suppression", ids(r), "a,autre,b");
 eq("annuler une modification", F(avec((x) => { x.entries[0] = e("a", 9, 5); }), B(), avec((x) => { x.entries[0] = e("a", 9, 5); })).entries.find((x) => x.id === "a").v, 1);
 
+// corbeille (version 2.2) : une suppression et une restauration faites dans deux fenêtres différentes
+{
+  const x = (cle, date) => ({ cle, type: "lieu", date, maj: date, lib: cle, objet: { id: cle, nom: cle } });
+  const b0 = { corbeille: [x("a", 1), x("b", 2)] };
+  const f = C.fusion3(b0, { corbeille: [x("b", 2)] }, { corbeille: [x("c", 3), x("a", 1), x("b", 2)] }, []);
+  eq("corbeille : restauré ici, ajouté ailleurs", f.corbeille.map((z) => z.cle).sort(), ["b", "c"]);
+  eq("corbeille : élément gardé entier", f.corbeille.find((z) => z.cle === "c").objet, { id: "c", nom: "c" });
+  eq("corbeille : absente dans une ancienne version, rien à réparer", C.ilManque({ corbeille: [x("a", 1)] }, {}), false);
+}
+
 console.log(`${ok} réussis, ${ko} échoués`);
 process.exit(ko ? 1 : 0);

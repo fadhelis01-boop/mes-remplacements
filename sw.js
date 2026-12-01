@@ -1,6 +1,6 @@
 // Service worker : l'appli marche sans connexion. Changer CACHE à chaque nouvelle version.
-const CACHE = "remplacements-v2.1.0";
-const FICHIERS = ["./", "index.html", "style.css", "core.js", "paie.js", "app.js", "manifest.webmanifest",
+const CACHE = "remplacements-v2.2.0";
+const FICHIERS = ["./", "index.html", "style.css", "core.js", "paie.js", "coffre.js", "guide.js", "app.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png", "icons/apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {

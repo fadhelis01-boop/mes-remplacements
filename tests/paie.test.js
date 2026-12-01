@@ -187,5 +187,65 @@ eq("erreurs du bulletin par champ", P.erreursReel({ heures: "", brut: NaN, ifc: 
 eq("net trop élevé", P.erreursReel({ ...reel, netAvant: "", netPaye: 300 }).map((x) => x.k), ["netPaye"]);
 eq("erreurs du contrat par champ", P.erreursContrat({ lieu: "", du: "2030-04-10", au: "2030-04-01" }, []).map((x) => x.k), ["lieu", "au"]);
 
+// ======== version 2.2
+// mois de paie d'un contrat long
+const long = (dt, plus) => { const x = P.bilan(S([E({ date: dt })], [K({ id: "lg", du: "2030-04-01", au: "2030-05-31", ...plus })]), "2030-04", AU).unites[0]; return [x.paiement, x.paieAConfirmer]; };
+eq("contrat long : d'après le jour travaillé, à confirmer", [long("2030-04-10"), long("2030-04-25")], [["2030-04", true], ["2030-05", true]]);
+eq("mois de paie confirmé", long("2030-04-10", { paiements: { "2030-04": "2030-06" } }), ["2030-06", false]);
+eq("contrat court : pas à confirmer", P.bilan(S([E({ date: "2030-04-10" })], [K({ du: "2030-04-10", au: "2030-04-10" })]), "2030-04", AU).unites[0].paieAConfirmer, false);
+eq("paie signalée à confirmer", P.bilan(S([E({ date: "2030-04-10" })], [K({ du: "2030-04-01", au: "2030-05-31" })]), "2030-04", AU).paye.aConfirmer, true);
+eq("contrat long sans date de clôture ou chez un autre employeur : aussi à confirmer", [P.bilan(S([E({ date: "2030-04-10" })], [K({ du: "2030-04-01", au: "" })], { profil: { ...S([]).paie.profil, cloture: 0 } }), "2030-04", AU).unites[0].paieAConfirmer,
+  P.bilan(S([E({ date: "2030-04-10", lieu: "Ailleurs" })], [K({ lieu: "Ailleurs", du: "2030-04-01", au: "2030-06-30" })]), "2030-04", AU).unites[0].paieAConfirmer], [true, true]);
+// jours d'ARE propres à chaque mois
+const pj = { are: { aj: 50, jours: 30, parMois: { "2030-04": 15 } } };
+eq("15 jours en avril seulement", [P.bilan(S([], [], pj), "2030-04", AU).areJours, P.bilan(S([], [], pj), "2030-03", AU).areJours], [15, 30]);
+eq("0 jour indemnisable", P.are(0, { aj: 50, jours: 0 }).montant, 0);
+// ARE selon la déclaration et après correction
+const sd = S([E({ date: "2030-04-10" })], [K({ id: "sd" })], { ...A, declarations: { "2030-04": { date: "2030-05-01", maj: 1, lignes: [{ key: "sd|2030-04", du: "2030-04-01", au: "2030-04-30", h: 30, brut: 900 }] } } });
+const bs = P.bilan(sd, "2030-04", AU);
+eq("deux résultats d'ARE", [bs.areDeclaree.brut, bs.areDeclaree.montant, bs.are.montant], [900, 850, 1400]);
+sd.paie.declarations["2030-04"].lignes = bs.lignes;
+eq("un seul résultat sans écart", P.bilan(sd, "2030-04", AU).areDeclaree, null);
+// limites
+eq("valeurs refusées", [["v.2030-01-01.smic", 1231], ["profil.tauxNet", 7.7], ["profil.pas", 69], ["s.taux", 500], ["are.jours", 2.5], ["v.2030-01-01.base", 0], ["s.taux", NaN]].map(([c, v]) => !!P.controleValeur(c, v).erreur), Array(7).fill(true));
+eq("valeurs à confirmer", [["v.2030-01-01.smic", 30], ["profil.tauxNet", 60], ["s.taux", 5]].map(([c, v]) => !!P.controleValeur(c, v).alerte), [true, true, true]);
+eq("valeurs courantes et 0 acceptés", [["v.2030-01-01.smic", 12], ["profil.tauxNet", 77], ["s.taux", 0], ["profil.cloture", 23], ["inconnu", 5]].map(([c, v]) => { const x = P.controleValeur(c, v); return x.erreur || x.alerte; }), Array(5).fill(null));
+eq("exemple de 10 h", [P.exemple(S([]), AU).brut, P.exemple({ settings: { taux: 20 } }, AU).brut], [157.3, 242]);
+// profil créé depuis un bulletin : il doit redonner ce bulletin
+const bul = { nom: "Nouvel employeur", du: "2030-04-02", au: "2030-04-12", heures: 37.5, brut: 803.4, ifc: 66.4, cp: 73.04, hDim: 5, eDim: 39.35, netAvant: 620, netPaye: 590 };
+const pb = P.profilDepuisBulletin(bul);
+const rejoue = P.bulletin(pb.profil, [{ date: "2030-04-02", h: 37.5, dim: 5, nuit: 0 }]);
+eq("bulletin retrouvé au centime", [rejoue.brut, rejoue.ifc, rejoue.cp], [803.4, 66.4, 73.04]);
+eq("taux retrouvés", [pb.profil.ifc, pb.profil.cp, pb.profil.tauxNet], [0.1, 0.1, 0.7717]);
+eq("net retrouvé à 1 € près", Math.abs(P.net(pb.profil, 803.4).paye - 590) < 1, true);
+eq("profil créé valide", P.validerPaie({ profil: pb.profil }), null);
+eq("erreurs placées sur les champs", [{ ...bul, nom: "" }, { ...bul, au: "2030-03-01" }, { ...bul, eDim: "" }, { ...bul, hDim: 60 }, { ...bul, heures: 1, hDim: "", eDim: "" }, { ...bul, ifc: 300 }, { ...bul, netAvant: 100, netPaye: "" }, { ...bul, brut: "" }].map((x) => P.profilDepuisBulletin(x).erreurs[0].k), ["nom", "au", "eDim", "hDim", "heures", "ifc", "netAvant", "brut"]);
+eq("bulletin sans net ni dimanche", (({ erreurs, netConnu, profil: q }) => [erreurs.length, netConnu, q.versions[0].dimEur, q.pas])(P.profilDepuisBulletin({ ...bul, hDim: "", eDim: "", netAvant: "", netPaye: "" })), [0, false, 0, 0]);
+// liste « À faire »
+const faire = (st, t) => P.aFaire(st, t).liste.map((x) => x.cle + (x.retard ? "!" : ""));
+eq("appli vide : rien", faire({ entries: [] }, AU), []);
+const uneEntree = { settings: { taux: 20 }, entries: [E({ date: "2030-04-10", lieu: "X" })] };
+eq("rappel même sans profil", faire(uneEntree, AU).includes("actualisation|2030-04"), true);
+eq("non inscrit : aucun rappel France Travail", faire({ ...uneEntree, prefs: { inscrit: false } }, AU), []);
+eq("pas de rappel avant l'ouverture", faire({ ...uneEntree, entries: [E({ date: "2030-06-10", lieu: "X" })] }, "2030-06-20").some((x) => x.includes("2030-06")), false);
+const sf = S([E({ date: "2030-01-10" })], [K({ id: "jf", du: "2030-01-10", au: "2030-01-10" })]);
+eq("mois fermé jamais noté : déclaration et justificatif", faire(sf, "2030-02-20").filter((x) => x.includes("2030-01")).sort(), ["justificatif|2030-01", "nonnotee|2030-01"]);
+sf.paie.declarations = { "2030-01": { date: "2030-02-01", lignes: P.bilan(sf, "2030-01", "2030-02-01").lignes, maj: 1 } };
+eq("justificatif en retard toujours rappelé des mois après", faire(sf, "2030-08-20").includes("justificatif|2030-01!"), true);
+eq("les retards passent en premier", faire(sf, "2030-08-20")[0], "justificatif|2030-01!");
+sf.prefs = { ignores: { "justificatif|2030-01": true } };
+eq("rappel masqué", [faire(sf, "2030-08-20").includes("justificatif|2030-01!"), P.aFaire(sf, "2030-08-20").masques], [false, 1]);
+sf.entries.push(E({ date: "2030-01-12" }));
+eq("écart ancien signalé", faire(sf, "2030-08-20").includes("ecart|2030-01"), true);
+eq("sauvegarde rappelée dès le premier contrat", [faire({ entries: [], paie: { contrats: [K({})] }, prefs: { inscrit: false } }, AU), faire({ entries: [], lastBackup: "2030-05-01T10:00", paie: { contrats: [K({})] }, prefs: { inscrit: false } }, AU)], [["sauvegarde|"], []]);
+// calendrier
+const ics = P.agenda("2030-04-15");
+eq("3 rappels, aux prochaines dates", (ics.match(/DTSTART:\d+T090000/g) || []), ["DTSTART:20300501T090000", "DTSTART:20300512T090000", "DTSTART:20300425T090000"]);
+eq("calendrier bien formé", [ics.endsWith("END:VCALENDAR\r\n"), ics.split("\r\n").every((x) => Buffer.byteLength(x) <= 75), /[^\r]\n/.test(ics), (ics.match(/BEGIN:/g) || []).length === (ics.match(/END:/g) || []).length], [true, true, false, true]);
+// sauvegardes
+vrai("mois de paie invalide refusé", P.validerPaie({ contrats: [K({ paiements: { "2030-04": "bientôt" } })] }));
+vrai("jours d'ARE invalides refusés", P.validerPaie({ are: { parMois: { "2030-04": 45 } } }));
+eq("jours d'ARE fusionnés", P.fusionner({ are: { aj: 50, parMois: { "2030-04": 10 } } }, { are: { parMois: { "2030-03": 5, "2030-04": 20 } } }).are.parMois, { "2030-03": 5, "2030-04": 10 });
+
 console.log(`${ok} réussis, ${ko} échoués`);
 process.exit(ko ? 1 : 0);

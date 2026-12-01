@@ -11,14 +11,14 @@
   const num = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : 0);
   const norm = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
-  const VERSION = { du: "2000-01-01", point: 0, coef: 0, base: 151.67, sujetion: 0, smic: 0, revalo: 0, ptsDim: 0, nuit: 0 };
+  const VERSION = { du: "2000-01-01", point: 0, coef: 0, base: 151.67, sujetion: 0, smic: 0, revalo: 0, ptsDim: 0, nuit: 0, horaire: 0, dimEur: 0 };
   const PROFIL = { actif: false, nom: "", lieux: "", tous: false, cloture: 0, ifc: 0.1, cp: 0.1, tauxNet: 0.77, tauxImposable: 0.7985, pas: 0, versions: [{ ...VERSION }] };
   function normaliser(p) {
     p = p || {};
     const profil = { ...PROFIL, ...(p.profil || {}) };
     profil.versions = (Array.isArray(profil.versions) && profil.versions.length ? profil.versions : [VERSION])
       .map((v) => ({ ...VERSION, ...v })).sort((a, b) => a.du.localeCompare(b.du));
-    return { profil, autres: { ifc: 0.1, cp: 0.1, ...(p.autres || {}) }, are: { aj: 0, sjr: 0, jours: 30, ...(p.are || {}) },
+    return { profil, autres: { ifc: 0.1, cp: 0.1, ...(p.autres || {}) }, are: { aj: 0, sjr: 0, jours: 30, ...(p.are || {}), parMois: { ...((p.are || {}).parMois || {}) } },
       contrats: Array.isArray(p.contrats) ? p.contrats : [], declarations: p.declarations || {} };
   }
 
@@ -70,12 +70,13 @@
     return l.length ? l[l.length - 1] : profil.versions[0];
   }
   function salaire(v, h, dim, nuit) {
-    const base = r2(((num(v.coef) * num(v.point)) / (num(v.base) || 151.67)) * h);
-    const sujetion = r2(base * num(v.sujetion));
-    const smic = Math.max(0, r2(r2(num(v.smic) * h) - base - sujetion));
-    const dimanche = r2(num(v.ptsDim) * num(v.point) * dim);
+    const simple = num(v.horaire) > 0; // salaire brut par heure, déduit d'un bulletin
+    const base = r2(simple ? v.horaire * h : ((num(v.coef) * num(v.point)) / (num(v.base) || 151.67)) * h);
+    const sujetion = simple ? 0 : r2(base * num(v.sujetion));
+    const smic = simple ? 0 : Math.max(0, r2(r2(num(v.smic) * h) - base - sujetion));
+    const dimanche = r2((num(v.ptsDim) * num(v.point) + num(v.dimEur)) * dim);
     const nuitE = r2(num(v.nuit) * nuit);
-    const revalo = r2((num(v.revalo) / (num(v.base) || 151.67)) * h);
+    const revalo = simple ? 0 : r2((num(v.revalo) / (num(v.base) || 151.67)) * h);
     return { base, sujetion, smic, dimanche, nuit: nuitE, revalo, salaire: r2(base + sujetion + smic + dimanche + nuitE + revalo) };
   }
   function completer(x, tIfc, tCp) {
@@ -241,7 +242,9 @@
       u.active = !!(u.dates.length || u.reel);
       u.multi = !!(c && (!c.au || mois(c.du) !== mois(c.au)));
       u.nom = u.emp.nom; u.titre = c ? libelle(c) : "Sans contrat";
-      u.paiement = moisPaiement(p, u);
+      const pm = moisPaiement(p, u);
+      u.paiement = pm.mois; u.paieAConfirmer = !pm.sur && u.active;
+      if (u.paieAConfirmer) A("Contrat long : le mois de paie est à confirmer avec la paie.");
 
       // ---- contrôles
       if (u.sansHeures) A(`${u.sansHeures} intervention(s) sans nombre d'heures : complétez-les, elles comptent 0 h.`, !u.reel);
@@ -280,20 +283,23 @@
     return out;
   }
 
+  // Contrat sur plusieurs mois : on part du dernier jour travaillé, mais le mois de paie reste à confirmer
   function moisPaiement(p, u) {
-    const c = u.contrat;
-    if (c && /^\d{4}-\d{2}$/.test(c.paiement || "") && (!u.multi || (c.au && mois(c.au) === u.mois))) return c.paiement;
-    const j = num(p.profil.cloture);
-    return u.emp.profil && j && u.au && Number(u.au.slice(8)) > j && mois(u.au) === u.mois ? decaler(u.mois, 1) : u.mois;
+    const c = u.contrat, bon = (x) => /^\d{4}-\d{2}$/.test(x || "");
+    if (c && c.paiements && bon(c.paiements[u.mois])) return { mois: c.paiements[u.mois], sur: true };
+    if (c && bon(c.paiement) && (!u.multi || (c.au && mois(c.au) === u.mois))) return { mois: c.paiement, sur: true };
+    const j = num(p.profil.cloture), fin = u.multi && u.dates.length ? u.dates.slice().sort().pop() : u.au;
+    const suivant = u.emp.profil && j && fin && Number(fin.slice(8)) > j && mois(fin) === u.mois;
+    return { mois: suivant ? decaler(u.mois, 1) : u.mois, sur: !u.multi };
   }
 
   // ---------------------------------------------------------------- mois à déclarer
   const ligne = (u) => ({ key: u.key, nom: u.nom, titre: u.titre, du: u.du, au: u.au, h: ent(u.heures), brut: ent(u.declarer), estime: u.estime });
   const somme = (l, f) => r2(l.reduce((t, x) => t + (f(x) || 0), 0));
 
-  function bilan(state, mk, today) {
+  function bilan(state, mk, today, dejaUnites) {
     today = today || C.todayIso();
-    const p = normaliser(state.paie), toutes = unites(state, today);
+    const p = normaliser(state.paie), toutes = dejaUnites || unites(state, today);
     const duMois = toutes.filter((u) => u.mois === mk), actives = duMois.filter((u) => u.active);
     const payees = toutes.filter((u) => u.paiement === mk && u.active);
     const ech = echeances(mk), lignes = actives.map(ligne), alertes = [], A = (t, bloquant, code) => alertes.push({ t, bloquant: !!bloquant, code });
@@ -321,7 +327,7 @@
       salaire: somme(actives, (u) => u.salaire), ifc: somme(actives, (u) => u.ifc), cp: somme(actives, (u) => u.cp), brut: somme(actives, (u) => u.brut),
       netAvant: somme(actives, (u) => u.netAvant), netPaye: somme(actives, (u) => u.netPaye), netPartiel: actives.some((u) => u.netPaye == null), prevues };
     const paye = { brut: somme(payees, (u) => u.brut), netAvant: somme(payees, (u) => u.netAvant), netPaye: somme(payees, (u) => u.netPaye),
-      partiel: payees.some((u) => u.netPaye == null), provisoire: payees.some((u) => u.alertes.some((a) => a.bloquant)), estime: payees.some((u) => !u.netReel) };
+      partiel: payees.some((u) => u.netPaye == null), aConfirmer: payees.some((u) => u.paieAConfirmer), provisoire: payees.some((u) => u.alertes.some((a) => a.bloquant)), estime: payees.some((u) => !u.netReel) };
     const decl = p.declarations[mk] || null, ecarts = decl ? comparer(decl.lignes, lignes) : [];
     const phase = today < ech.ouverture ? "avant" : today <= ech.cloture ? "ouverte" : "close";
     if (decl && decl.date <= ech.fin) A(`Déclaré le ${C.dateCourte(decl.date)}, avant la fin du mois : vérifiez tout travail fait ensuite.`);
@@ -335,7 +341,9 @@
     const areEtat = !num(p.are.aj) ? "absente" : ctl.erreur ? "invalide" : etat === "encours" || etat === "incomplet" ? etat : etat === "vide" && !sansActivite ? "vide" : "ok";
     return { mk, ech, phase, etat, pret: etat === "pret", points, aVerifier, unites: actives, vides: duMois.filter((u) => !u.active), lignes, total, payees, paye, alertes, decl, ecarts, aJustifier,
       bloquants: points.length + (etat === "encours" ? 1 : 0), areEtat, areControle: ctl,
-      are: areEtat === "ok" ? are(total.saisi, p.are) : null };
+      are: areEtat === "ok" ? are(total.saisi, areDuMois(p, mk)) : null, areJours: areDuMois(p, mk).jours,
+      // si la déclaration ne correspond plus aux données : résultat actuel et résultat après correction
+      areDeclaree: areEtat === "ok" && decl && ecarts.length ? { brut: decl.lignes.reduce((x, l) => x + num(l.brut), 0), ...are(decl.lignes.reduce((x, l) => x + num(l.brut), 0), areDuMois(p, mk)) } : null };
   }
 
   // Écarts entre ce qui a été déclaré et ce qui est connu aujourd'hui
@@ -362,8 +370,12 @@
     if (aj && sjr && (aj < sjr * 0.35 || aj > sjr * 0.8)) return { erreur: null, alerte: "L'écart entre l'ARE et le SJR est inhabituel. Vérifiez les deux montants sur votre notification de droits." };
     return { erreur: null, alerte: null };
   }
+  function areDuMois(p, mk) {
+    const v = p.are.parMois[mk];
+    return { ...p.are, jours: v == null || v === "" ? num(p.are.jours) || 30 : num(v) };
+  }
   function are(brut, x) {
-    const aj = num(x.aj), jours = num(x.jours) || 30, sjr = num(x.sjr);
+    const aj = num(x.aj), jours = x.jours == null ? 30 : num(x.jours), sjr = num(x.sjr);
     if (!aj) return null;
     let j = Math.max(0, Math.min(jours, Math.round((aj * jours - 0.7 * brut) / aj))), plafonne = false;
     const plafond = sjr ? r2(sjr * 30.42) : null;
@@ -376,6 +388,121 @@
     return [`France Travail, ${C.MOIS[m - 1]} ${y}`, ...b.lignes.map((l) =>
       `${l.nom}, ${l.titre.toLowerCase()} : du ${C.dateCourte(l.du)} au ${C.dateCourte(l.au)}, ${l.h} h, ${l.brut} € brut${l.estime ? " (estimé)" : ""}`),
     `Total de contrôle : ${b.total.hSaisies} h, ${b.total.saisi} €`].join("\n");
+  }
+
+  // ---------------------------------------------------------------- limites des réglages
+  // min / max : valeur refusée en dehors. bas / haut : valeur inhabituelle, à confirmer (0 = non utilisé).
+  // Pourcentages exprimés comme à l'écran (10 = 10 %). Ce sont des garde-fous, pas des règles légales.
+  const IND = { max: 25, haut: 15 }, MAJ = { max: 300, haut: 100 };
+  const LIMITES = {
+    "v.point": { max: 50, haut: 15 }, "v.coef": { max: 3000, haut: 1500 }, "v.smic": { max: 50, bas: 8, haut: 25 }, "v.base": { min: 1, max: 220, bas: 100, haut: 170 },
+    "v.sujetion": { max: 50, haut: 25 }, "v.revalo": { max: 2000, haut: 600 }, "v.ptsDim": { max: 20, haut: 6 }, "v.nuit": { max: 50, haut: 15 },
+    "v.horaire": { max: 200, bas: 8, haut: 60 }, "v.dimEur": { max: 100, haut: 30 },
+    "profil.cloture": { max: 31, entier: true }, "profil.ifc": IND, "profil.cp": IND, "autres.ifc": IND, "autres.cp": IND, "profil.pas": { max: 50, haut: 25 },
+    "profil.tauxNet": { min: 50, max: 100, bas: 70, haut: 85 }, "profil.tauxImposable": { min: 50, max: 105, bas: 72, haut: 90 },
+    "are.jours": { min: 1, max: 31, entier: true },
+    "s.taux": { max: 200, bas: 8, haut: 60 }, "s.forfait": { max: 2000, haut: 600 }, "s.majSam": MAJ, "s.majDim": MAJ, "s.majFer": MAJ, "s.majNuit": MAJ,
+    "s.ik": { max: 3, haut: 1 }, "s.seuilJour": { max: 24 }, "s.maxJour": { min: 1, max: 24 }, "s.refHebdo": { min: 1, max: 60 }, "s.maxHebdo": { min: 1, max: 100 }, "s.delaiPaie": { max: 365, entier: true },
+  };
+  function controleValeur(champ, v) {
+    const l = LIMITES[champ.replace(/^v\.[\d-]+\./, "v.")] || {}, min = l.min || 0, nb = C.fmtNb;
+    if (!Number.isFinite(v)) return { erreur: "Ce nombre est illisible. Exemple : 12,50.", alerte: null };
+    if (v < min || (l.max != null && v > l.max)) return { erreur: `${nb(v)} n'est pas possible ici. Indiquez un nombre entre ${nb(min)} et ${nb(l.max)}.`, alerte: null };
+    if (l.entier && !Number.isInteger(v)) return { erreur: "Indiquez un nombre entier, sans virgule.", alerte: null };
+    if (v && ((l.bas != null && v < l.bas) || (l.haut != null && v > l.haut))) return { erreur: null, alerte: `${nb(v)} est inhabituel : ce nombre est le plus souvent ${l.bas != null ? `entre ${nb(l.bas)} et ${nb(l.haut)}` : `inférieur ou égal à ${nb(l.haut)}`}.` };
+    return { erreur: null, alerte: null };
+  }
+  // Exemple de 10 h ordinaires, pour montrer l'effet d'un réglage
+  function exemple(state, today) {
+    const p = normaliser(state.paie), s = { ...C.DEFAULT_SETTINGS, ...(state.settings || {}) };
+    if (!p.profil.actif) return { brut: completer({ salaire: r2(num(s.taux) * 10) }, num(p.autres.ifc), num(p.autres.cp)).brut, net: null };
+    const b = bulletin(p.profil, [{ date: today || C.todayIso(), h: 10, dim: 0, nuit: 0 }]);
+    return { brut: b.brut, declarer: b.declarer, net: net(p.profil, b.brut).paye };
+  }
+
+  // ---------------------------------------------------------------- profil créé à partir d'un bulletin
+  function profilDepuisBulletin(x) {
+    const m = erreursReel(x), A = (k, t) => m.push({ k, t });
+    if (!String(x.nom || "").trim()) A("nom", "Indiquez l'employeur.");
+    if (!C.isIso(x.du)) A("du", "Indiquez le premier jour du contrat.");
+    if (!C.isIso(x.au)) A("au", "Indiquez le dernier jour du contrat.");
+    else if (C.isIso(x.du) && x.au < x.du) A("au", "La date de fin est avant la date de début.");
+    for (const k of ["hDim", "eDim"]) if (x[k] !== "" && x[k] != null && !(Number(x[k]) >= 0)) A(k, "Nombre illisible. Exemple : 7,50.");
+    if (m.length) return { erreurs: m };
+    const salaire = r2(x.brut - x.ifc - x.cp), hDim = num(x.hDim), eDim = num(x.eDim);
+    if (hDim > x.heures) A("hDim", "Ces heures ne peuvent pas dépasser les heures payées.");
+    if (hDim && !eDim) A("eDim", "Indiquez le supplément payé pour ces heures.");
+    if (eDim && !hDim) A("hDim", "Indiquez le nombre d'heures de dimanche ou de jour férié.");
+    if (eDim >= salaire) A("eDim", "Ce supplément est trop élevé par rapport au salaire.");
+    const horaire = (salaire - eDim) / x.heures, tIfc = x.ifc / salaire, tCp = x.cp / (salaire + x.ifc);
+    if (!m.length && (horaire < 5 || horaire > 200)) A("heures", `Cela donne ${C.fmtNb(horaire, 2)} € par heure. Vérifiez les heures payées et le total brut.`);
+    if (tIfc > 0.2) A("ifc", "Cette prime est trop élevée par rapport au salaire. Vérifiez le montant.");
+    if (tCp > 0.25) A("cp", "Les congés payés sont trop élevés par rapport au salaire. Vérifiez le montant.");
+    const av = num(x.netAvant), np = num(x.netPaye), tauxNet = av ? Math.round((av / x.brut) * 1e4) / 1e4 : 0.77;
+    if (av && tauxNet < 0.5) A("netAvant", "Ce montant est trop faible par rapport au total brut.");
+    if (m.length) return { erreurs: m };
+    const taux = (t) => (Math.abs(t - 0.1) < 0.002 ? 0.1 : Math.round(t * 1e4) / 1e4);
+    // net imposable = net avant impôt + part de CSG-CRDS non déductible (environ 2,85 % du brut)
+    const tauxImposable = Math.round((tauxNet + 0.0285) * 1e4) / 1e4;
+    const pas = av && np ? Math.min(0.5, Math.round(((av - np) / (x.brut * tauxImposable)) * 1e3) / 1e3) : 0;
+    const profil = { ...PROFIL, actif: true, nom: String(x.nom).trim(), ifc: taux(tIfc), cp: taux(tCp), tauxNet, tauxImposable, pas,
+      versions: [{ ...VERSION, du: `${x.du.slice(0, 7)}-01`, horaire: Math.round(horaire * 1e6) / 1e6, dimEur: hDim ? Math.round((eDim / hDim) * 1e6) / 1e6 : 0 }] };
+    const reel = { heures: x.heures, brut: x.brut, ifc: x.ifc, cp: x.cp, netAvant: x.netAvant === undefined ? "" : x.netAvant, netPaye: x.netPaye === undefined ? "" : x.netPaye, transmis: false };
+    return { erreurs: [], profil, reel, unSeulMois: mois(x.du) === mois(x.au), netConnu: !!av, impotConnu: !!(av && np) };
+  }
+
+  // ---------------------------------------------------------------- liste « À faire »
+  // Tous les mois déclarés depuis un an, et les 3 derniers mois pour le reste.
+  const deMois = (mk) => { const [y, m] = mk.split("-").map(Number), n = `${C.MOIS[m - 1]} ${y}`; return (/^[ao]/i.test(n) ? "d'" : "de ") + n; };
+  function aFaire(state, today) {
+    today = today || C.todayIso();
+    const p = normaliser(state.paie), prefs = state.prefs || {}, l = [];
+    const nEntrees = (state.entries || []).length, bulletins = p.contrats.some((c) => Object.keys(c.reels || {}).length);
+    const A = (type, mk, texte, echeance, ignorable) => l.push({ cle: `${type}|${mk || ""}`, type, mk, texte, echeance: echeance || null, retard: !!echeance && today >= echeance && type !== "actualisation", ignorable: !!ignorable });
+    if (prefs.inscrit !== false && (nEntrees || p.contrats.length || num(p.are.aj))) {
+      const toutes = unites(state, today), pts = (n) => `${n} point${n > 1 ? "s" : ""}`;
+      for (let k = 0; k <= 12; k++) {
+        const mk = decaler(mois(today), -k), b = bilan(state, mk, today, toutes), [y, m] = mk.split("-").map(Number), M = `${C.MOIS[m - 1]} ${y}`, dM = deMois(mk);
+        if (b.phase === "avant") continue;
+        const fini = today > b.ech.fin, recent = k <= 3, actif = b.unites.length + b.vides.length > 0;
+        const enCours = b.phase === "ouverte" && !b.decl;
+        if (enCours) A("actualisation", mk, {
+          encours: `L'actualisation ${dM} est ouverte, mais attendez la fin du mois`,
+          incomplet: `Corrigez ${pts(b.points.length)}, puis faites l'actualisation ${dM}`,
+          vide: `Faites l'actualisation ${dM}. Aucun travail n'est noté : vérifiez-le d'abord`,
+          pret: `Faites l'actualisation ${dM} : ${b.total.hSaisies} h et ${C.fmtNb(b.total.saisi)} € à recopier` }[b.etat], b.ech.cloture);
+        else if (b.phase === "close" && !b.decl && recent && actif) A("nonnotee", mk, `Notez ce que vous avez déclaré pour ${M}. Si vous avez oublié l'actualisation, contactez France Travail`, null, true);
+        if (b.decl && b.ecarts.length) A("ecart", mk, b.etat === "incomplet" ? `Corrigez ${M} pour vérifier votre déclaration` : `Votre déclaration ${dM} ne correspond plus à vos données`, b.phase === "ouverte" ? b.ech.cloture : null);
+        else if (fini && recent && !enCours && b.points.length) A("points", mk, `Corrigez ${pts(b.points.length)} en ${M}`, null, true);
+        const just = b.decl ? b.aJustifier : recent && fini ? b.unites.filter((u) => !(u.reel && u.reel.transmis)) : [];
+        if (fini && just.length) A("justificatif", mk, `Vérifiez que ${just.length > 1 ? `les ${just.length} justificatifs` : "le justificatif"} ${dM} ${just.length > 1 ? "ont" : "a"} été envoyé${just.length > 1 ? "s" : ""}`, b.ech.justificatif, true);
+      }
+    }
+    if (nEntrees >= 5 || p.contrats.length || bulletins) {
+      const j = state.lastBackup ? C.dayNum(today) - C.dayNum(state.lastBackup.slice(0, 10)) : null;
+      if (j == null || j > 30) A("sauvegarde", null, j == null ? "Faites une première sauvegarde : vos données ne sont que sur cet appareil" : `Faites une sauvegarde : la dernière date de ${j} jours`);
+    }
+    const ign = prefs.ignores || {}, rang = { ecart: 0, justificatif: 1, actualisation: 2, points: 3, nonnotee: 4, sauvegarde: 5 };
+    l.sort((a, b) => b.retard - a.retard || (a.echeance || "9").localeCompare(b.echeance || "9") || rang[a.type] - rang[b.type]);
+    return { liste: l.filter((x) => !(x.ignorable && ign[x.cle])), masques: l.filter((x) => x.ignorable && ign[x.cle]).length };
+  }
+
+  // Rappels pour le calendrier du téléphone : chaque mois, à 9 h, sans aucune donnée personnelle
+  function agenda(today) {
+    today = today || C.todayIso();
+    const plat = (d) => d.replace(/-/g, ""), l = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Mes remplacements//FR", "CALSCALE:GREGORIAN"];
+    for (const [id, jour, titre, texte] of [
+      ["actualisation", 1, "Faire mon actualisation", "Vérifier le mois terminé puis valider sur le site de France Travail. Fermeture le 15."],
+      ["verification", 12, "Vérifier mon actualisation", "Dernier rappel avant la fermeture du 15."],
+      ["justificatifs", 25, "Envoyer mes justificatifs", "Vérifier les bulletins du mois précédent avant la fin du mois."]]) {
+      const ici = `${mois(today)}-${C.pad(jour)}`, d = ici > today ? ici : `${decaler(mois(today), 1)}-${C.pad(jour)}`;
+      l.push("BEGIN:VEVENT", `UID:remplacements-${id}@appareil`, `DTSTAMP:${plat(today)}T000000Z`, `DTSTART:${plat(d)}T090000`, "DURATION:PT15M", `RRULE:FREQ=MONTHLY;BYMONTHDAY=${jour}`,
+        `SUMMARY:${titre}`, `DESCRIPTION:${texte}`, "BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${titre}`, "TRIGGER:PT0M", "END:VALARM", "END:VEVENT");
+    }
+    l.push("END:VCALENDAR");
+    // lignes de 75 octets au plus, comme le demande le format
+    const plier = (t) => { const out = []; let x = "", n = 0; for (const c of t) { const k = new TextEncoder().encode(c).length; if (n + k > 73) { out.push(x); x = " "; n = 1; } x += c; n += k; } return [...out, x].join("\r\n"); };
+    return l.map(plier).join("\r\n") + "\r\n";
   }
 
   // ---------------------------------------------------------------- contrôles de saisie, import, fusion
@@ -417,6 +544,8 @@
     }
     if (x.contrats != null && (!Array.isArray(x.contrats) || x.contrats.some((c) => !c || !c.id || verifierContrat(c, []).length
       || Object.entries(c.reels || {}).some(([k, r]) => !/^\d{4}-\d{2}$/.test(k) || verifierReel(r || {}).length)))) return "Un contrat du fichier est incomplet ou invalide.";
+    if ((x.contrats || []).some((c) => Object.entries(c.paiements || {}).some(([a, b]) => ![a, b].every((z) => /^\d{4}-(0[1-9]|1[0-2])$/.test(z))))) return "Un mois de paie du fichier est invalide.";
+    if (x.are && Object.entries(x.are.parMois || {}).some(([k, v]) => !/^\d{4}-\d{2}$/.test(k) || !(Number(v) >= 0 && Number(v) <= 31))) return "Un nombre de jours d'ARE est invalide.";
     if (x.declarations != null && (typeof x.declarations !== "object" || Object.values(x.declarations).some((d) => !d || !C.isIso(d.date) || !Array.isArray(d.lignes)))) return "Une déclaration du fichier est invalide.";
     return null;
   }
@@ -449,10 +578,10 @@
     }
     const declarations = { ...b.declarations };
     for (const [k, d] of Object.entries(a.declarations)) if (!declarations[k] || (d.maj || 0) >= (declarations[k].maj || 0)) declarations[k] = d;
-    return { profil: a.profil.actif ? a.profil : b.profil, autres: a.autres, are: a.are.aj ? a.are : b.are, contrats: [...map.values()], declarations };
+    return { profil: a.profil.actif ? a.profil : b.profil, autres: a.autres, are: { ...(a.are.aj ? a.are : b.are), parMois: { ...b.are.parMois, ...a.are.parMois } }, contrats: [...map.values()], declarations };
   }
 
   const Paie = { VERSION, PROFIL, r2, ent, norm, normaliser, decaler, echeances, employeur, candidats, contratDe, libelle, segments, versionPour,
-    salaire, bulletin, net, ajuster, unites, bilan, comparer, are, controleAre, ARE_MAX, ARE_CONFIRMER, SJR_MAX, totaux, texte, erreursReel, erreursContrat, verifierReel, verifierContrat, validerPaie, validerProfil, importerProfil, fusionner };
+    salaire, bulletin, net, ajuster, unites, bilan, comparer, are, areDuMois, controleAre, LIMITES, controleValeur, exemple, profilDepuisBulletin, aFaire, agenda, deMois, ARE_MAX, ARE_CONFIRMER, SJR_MAX, totaux, texte, erreursReel, erreursContrat, verifierReel, verifierContrat, validerPaie, validerProfil, importerProfil, fusionner };
   if (typeof module !== "undefined" && module.exports) module.exports = Paie; else root.Paie = Paie;
 })(typeof window !== "undefined" ? window : globalThis);
