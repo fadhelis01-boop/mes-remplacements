@@ -19,6 +19,7 @@ Appli pour téléphone (iPhone et Android) et ordinateur : noter ses heures et j
 | `sw.js`, `manifest.webmanifest`, `icons/` | installation et hors ligne |
 | `tests/core.test.js` | tests du moteur : `node tests/core.test.js` |
 | `tests/paie.test.js` | tests de la paie, avec des chiffres fictifs : `node tests/paie.test.js` |
+| `tests/sync.test.js` | tests de l'appli ouverte dans deux fenêtres : `node tests/sync.test.js` |
 | `tools/make-icons.mjs` | régénère les icônes : `node tools/make-icons.mjs` |
 
 ## Essayer en local

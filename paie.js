@@ -98,27 +98,83 @@
     return { avant, impot, paye: r2(avant - impot) };
   }
 
-  // Corrige les montants affichés dans le reste de l'appli pour l'employeur du profil
+  // Montants du reste de l'appli : ceux de l'onglet Paie, répartis au centime près entre les interventions.
+  // r.montant = total brut, indemnités comprises ; r.declarer = part à déclarer ; r.source = « bulletin » ou « estimation ».
   function ajuster(state, calc) {
-    const p = normaliser(state.paie);
-    if (!p.profil.actif) return calc;
-    for (const r of Object.values(calc.res)) {
-      if (r.e.statut === "Annulé" || !employeur(p, r.e.lieu).profil) continue;
-      const c = contratDe(p, r.e).contrat;
-      r.montant = bulletin(p.profil, segments(r.e, calc.settings), c ? c.ifc !== false : true).brut;
-      r.total = C.arrondi(r.montant + r.frais);
+    const p = normaliser(state.paie), us = unites(state, calc.today, calc), R = calc.res;
+    for (const r of Object.values(R)) if (r.e.statut === "Prévu") {
+      const c = contratDe(p, r.e).contrat, emp = employeur(p, c ? c.lieu : r.e.lieu), ifc = c ? c.ifc !== false : true;
+      const x = emp.profil ? bulletin(p.profil, segments(r.e, calc.settings), ifc) : completer({ salaire: r2(r.montant) }, ifc ? num(p.autres.ifc) : 0, num(p.autres.cp));
+      r.montant = x.brut; r.declarer = x.declarer; r.source = "estimation";
+    } else if (r.e.statut === "Effectué") { r.montant = 0; r.declarer = 0; r.source = "estimation"; r.us = []; }
+    for (const u of us) {
+      let poids = u.segs.map((g) => (u.emp.profil ? bulletin(p.profil, [g.q]).salaire : g.simple));
+      if (!poids.some((x) => x > 0)) poids = u.segs.map((g) => g.q.h);
+      const total = poids.reduce((t, x) => t + x, 0);
+      const part = u.reel ? Math.min(1, u.heures ? u.h / u.heures : 0) : 1; // bulletin plus large que les saisies
+      for (const [k, v] of [["montant", u.brut], ["declarer", u.declarer]]) {
+        let cumul = 0, avant = 0;
+        u.segs.forEach((g, i) => {
+          cumul += poids[i];
+          const ici = total ? r2((v * part * cumul) / total) : 0;
+          g[k] = r2(ici - avant); avant = ici;
+          R[g.id][k] = r2(R[g.id][k] + g[k]);
+        });
+      }
+      for (const g of u.segs) { R[g.id].us.push(u); if (u.reel) R[g.id].source = "bulletin"; }
     }
+    for (const x of us.couverts) { R[x.id].couvert = true; R[x.id].source = "bulletin"; if (x.paye) R[x.id].payeBulletin = true; }
+    for (const r of Object.values(R)) {
+      if (r.us && r.us.length && r.us.every((u) => u.reel && num(u.reel.netPaye))) r.payeBulletin = true;
+      if (r.payeBulletin) r.alertes = r.alertes.filter((a) => !a.startsWith("Non payé depuis"));
+      r.total = r2(r.montant + r.frais);
+    }
+    calc.unites = us;
     return calc;
   }
 
+  // Totaux d'un mois (« 2030-04 ») ou d'une année (« 2030- »), identiques à l'onglet Paie.
+  // calc doit être passé par ajuster().
+  function totaux(state, calc, prefixe) {
+    const p = normaliser(state.paie), vide = () => ({ heures: 0, jours: 0, brut: 0, declarer: 0, frais: 0, total: 0, paye: 0, reste: 0, provisoire: false, estime: false });
+    const t = vide(), emps = new Map();
+    const pour = (emp) => { if (!emps.has(emp.cle)) emps.set(emp.cle, { lieu: emp.nom, ...vide() }); return emps.get(emp.cle); };
+    for (const u of calc.unites) {
+      if (!u.mois.startsWith(prefixe)) continue;
+      const bloque = u.alertes.some((a) => a.bloquant);
+      if (bloque) t.provisoire = true;
+      if (!u.active) continue;
+      const tousPayes = u.segs.length > 0 && u.segs.every((g) => calc.res[g.id].e.paye);
+      const paye = (u.reel && num(u.reel.netPaye)) || tousPayes ? u.brut : u.segs.reduce((x, g) => x + (calc.res[g.id].e.paye ? g.montant : 0), 0);
+      for (const x of [t, pour(u.emp)]) {
+        x.heures += u.heures; x.brut += u.brut; x.declarer += u.declarer; x.paye += paye;
+        if (u.estime) x.estime = true;
+        if (bloque) x.provisoire = true;
+      }
+    }
+    for (const r of Object.values(calc.res)) {
+      const e = r.e;
+      if (!e.date.startsWith(prefixe) || e.statut === "Prévu") continue;
+      if (!r.frais && !r.jours) continue;
+      const c = contratDe(p, e).contrat;
+      for (const x of [t, pour(employeur(p, c ? c.lieu : e.lieu))]) {
+        x.jours += r.jours; x.frais += r.frais;
+        if (e.paye) x.paye += r.frais;
+      }
+    }
+    if (calc.unites.couverts.some((x) => x.date.startsWith(prefixe))) t.provisoire = true;
+    const fin = (x) => { x.total = x.brut + x.frais; x.reste = x.total - x.paye; for (const k of Object.keys(x)) if (typeof x[k] === "number") x[k] = r2(x[k]); return x; };
+    return { ...fin(t), employeurs: [...emps.values()].map(fin).sort((a, b) => b.total - a.total) };
+  }
+
   // ---------------------------------------------------------------- unités contrat × mois
-  function unites(state, today) {
+  function unites(state, today, dejaCalcule) {
     const p = normaliser(state.paie), s = { ...C.DEFAULT_SETTINGS, ...(state.settings || {}) };
     today = today || C.todayIso();
-    const calc = C.calculer(state, today), map = new Map(), couverts = [];
+    const calc = dejaCalcule || C.calculer(state, today), map = new Map(), couverts = [];
     const unite = (c, emp, mk) => {
       const id = c ? c.id : emp.cle, key = `${id}|${mk}`;
-      if (!map.has(key)) map.set(key, { key, id, mois: mk, contrat: c, emp, parts: [], h: 0, prevues: 0, simple: 0, dates: [], prevDates: [],
+      if (!map.has(key)) map.set(key, { key, id, mois: mk, contrat: c, emp, parts: [], h: 0, prevues: 0, simple: 0, segs: [], dates: [], prevDates: [], sansMontant: 0,
         sansHeures: 0, ambigus: 0, horsContrat: 0, pauseMinuit: 0, tauxIgnore: 0, alertes: [] });
       return map.get(key);
     };
@@ -131,13 +187,15 @@
       const cand = f.ambigu ? candidats(p, e) : [];
       segs.forEach((q, i) => {
         // plusieurs contrats possibles, tous avec leur bulletin : ces heures y sont déjà
-        if (cand.length && cand.every((c) => c.reels && c.reels[mois(q.date)])) { couverts.push({ date: q.date, h: q.h }); return; }
+        if (cand.length && cand.every((c) => c.reels && c.reels[mois(q.date)])) { couverts.push({ id: e.id, date: q.date, h: q.h, paye: cand.every((c) => num(c.reels[mois(q.date)].netPaye)) }); return; }
         const u = unite(f.contrat, f.contrat ? employeur(p, f.contrat.lieu) : emp, mois(q.date));
         if (e.statut === "Prévu") { u.prevues += q.h; u.prevDates.push(q.date); return; }
         u.parts.push(q); u.h += q.h; u.dates.push(q.date);
-        u.simple += total ? (r.montant * q.h) / total : r.montant;
+        const simple = total ? (r.montant * q.h) / total : r.montant;
+        u.simple += simple; u.segs.push({ id: e.id, q, simple });
         if (i === 0) {
           if (!total) u.sansHeures++;
+          if (!u.emp.profil && total && !(r.montant > 0)) u.sansMontant++;
           if (f.ambigu) u.ambigus++;
           if (f.choix && !dansContrat(f.contrat, e.date)) u.horsContrat++;
           if (emp.profil && Number(e.taux) > 0) u.tauxIgnore++;
@@ -191,6 +249,8 @@
       else if (!c && u.dates.length) A("Aucun contrat rattaché : ajoutez-le pour avoir les bonnes dates et une ligne par contrat.", true);
       if (u.horsContrat) A(`${u.horsContrat} intervention(s) hors des dates du contrat choisi.`, true);
       if (c && !u.active && !u.prevues) A("Contrat sans heures ni bulletin ce mois-ci : complétez-le, ou n'en tenez pas compte si vous n'avez pas travaillé.", true);
+      if (!u.reel && u.declarer && u.sansMontant) A(`${u.sansMontant} intervention(s) sans taux horaire : leur montant n'est pas compté.`, true);
+      if (!u.reel && u.emp.profil && u.declarer && u.parts.some((x) => x.h > 0 && !(salaire(versionPour(prof, x.date), 1, 0, 0).salaire > 0))) A("Barème incomplet pour une partie des heures : complétez-le dans Réglages.", true);
       if (u.active && !u.declarer) A("Montant nul : complétez le barème, le taux horaire ou le bulletin.", true);
       if (u.reel && !u.heures) A("Le bulletin n'indique aucune heure : complétez-le.", true);
       if (u.active && u.heures > 0 && u.heures < 1) A("Moins d'une heure : le formulaire n'accepte pas les minutes. Demandez à France Travail quoi saisir.");
@@ -236,9 +296,9 @@
     const p = normaliser(state.paie), toutes = unites(state, today);
     const duMois = toutes.filter((u) => u.mois === mk), actives = duMois.filter((u) => u.active);
     const payees = toutes.filter((u) => u.paiement === mk && u.active);
-    const ech = echeances(mk), lignes = actives.map(ligne), alertes = [], A = (t, bloquant) => alertes.push({ t, bloquant: !!bloquant });
+    const ech = echeances(mk), lignes = actives.map(ligne), alertes = [], A = (t, bloquant, code) => alertes.push({ t, bloquant: !!bloquant, code });
     const prevues = somme(duMois, (u) => u.prevues);
-    if (today <= ech.fin) A("Le mois n'est pas terminé. Gardez l'actualisation en brouillon si vous pouvez encore travailler.", true);
+    if (today <= ech.fin) A("Le mois n'est pas terminé. Gardez l'actualisation en brouillon si vous pouvez encore travailler.", true, "mois");
     if (duMois.some((u) => u.prevDates.length)) A(today > ech.fin
       ? "Des interventions de ce mois sont encore « Prévu » : passez-les en « Effectué » ou « Annulé ». Elles ne sont pas comptées."
       : `${C.fmtH(prevues)} encore prévues, non comptées. Complétez-les avant de valider.`, true);
@@ -261,14 +321,21 @@
       salaire: somme(actives, (u) => u.salaire), ifc: somme(actives, (u) => u.ifc), cp: somme(actives, (u) => u.cp), brut: somme(actives, (u) => u.brut),
       netAvant: somme(actives, (u) => u.netAvant), netPaye: somme(actives, (u) => u.netPaye), netPartiel: actives.some((u) => u.netPaye == null), prevues };
     const paye = { brut: somme(payees, (u) => u.brut), netAvant: somme(payees, (u) => u.netAvant), netPaye: somme(payees, (u) => u.netPaye),
-      partiel: payees.some((u) => u.netPaye == null), estime: payees.some((u) => !u.netReel) };
+      partiel: payees.some((u) => u.netPaye == null), provisoire: payees.some((u) => u.alertes.some((a) => a.bloquant)), estime: payees.some((u) => !u.netReel) };
     const decl = p.declarations[mk] || null, ecarts = decl ? comparer(decl.lignes, lignes) : [];
     const phase = today < ech.ouverture ? "avant" : today <= ech.cloture ? "ouverte" : "close";
     if (decl && decl.date <= ech.fin) A(`Déclaré le ${C.dateCourte(decl.date)}, avant la fin du mois : vérifiez tout travail fait ensuite.`);
     const aJustifier = decl ? actives.filter((u) => !(u.reel && u.reel.transmis)) : [];
-    return { mk, ech, phase, unites: actives, vides: duMois.filter((u) => !u.active), lignes, total, payees, paye, alertes, decl, ecarts, aJustifier,
-      bloquants: alertes.filter((a) => a.bloquant).length + duMois.reduce((t, u) => t + u.alertes.filter((a) => a.bloquant).length, 0),
-      are: are(total.saisi, p.are) };
+    // « pret » : mois terminé, au moins une activité et aucun point bloquant. Sinon, aucun total n'est présenté comme à recopier.
+    const points = [...alertes.filter((a) => a.bloquant && a.code !== "mois"), ...duMois.flatMap((u) => u.alertes.filter((a) => a.bloquant))];
+    const etat = today <= ech.fin ? "encours" : points.length ? "incomplet" : !actives.length ? "vide" : "pret";
+    const aVerifier = [...alertes, ...actives.flatMap((u) => u.alertes)].filter((a) => !a.bloquant).length;
+    // ARE : seulement pour un mois terminé et complet. Un mois sans travail doit être confirmé par une déclaration vide.
+    const ctl = controleAre(p.are), sansActivite = etat === "vide" && decl && !decl.lignes.length;
+    const areEtat = !num(p.are.aj) ? "absente" : ctl.erreur ? "invalide" : etat === "encours" || etat === "incomplet" ? etat : etat === "vide" && !sansActivite ? "vide" : "ok";
+    return { mk, ech, phase, etat, pret: etat === "pret", points, aVerifier, unites: actives, vides: duMois.filter((u) => !u.active), lignes, total, payees, paye, alertes, decl, ecarts, aJustifier,
+      bloquants: points.length + (etat === "encours" ? 1 : 0), areEtat, areControle: ctl,
+      are: areEtat === "ok" ? are(total.saisi, p.are) : null };
   }
 
   // Écarts entre ce qui a été déclaré et ce qui est connu aujourd'hui
@@ -285,6 +352,16 @@
   }
 
   // ---------------------------------------------------------------- ARE (formule Unédic)
+  // Garde-fous de l'appli (et non des plafonds officiels) : ils repèrent surtout un montant mensuel saisi pour un jour.
+  const ARE_MAX = 400, ARE_CONFIRMER = 120, SJR_MAX = 700;
+  function controleAre(x) {
+    const aj = num(x && x.aj), sjr = num(x && x.sjr), nb = (v) => C.fmtEur(v);
+    if (aj > ARE_MAX) return { erreur: `${nb(aj)} par jour est trop élevé. Vous avez peut-être saisi le montant du mois : cherchez l'allocation journalière sur votre notification de droits.`, alerte: null };
+    if (sjr > SJR_MAX) return { erreur: `Un SJR de ${nb(sjr)} par jour est trop élevé. Vous avez peut-être saisi un salaire mensuel : cherchez le salaire journalier de référence.`, alerte: null };
+    if (aj && sjr && aj > sjr) return { erreur: "L'ARE d'un jour ne peut pas dépasser le SJR. Les deux montants sont peut-être inversés.", alerte: null };
+    if (aj && sjr && (aj < sjr * 0.35 || aj > sjr * 0.8)) return { erreur: null, alerte: "L'écart entre l'ARE et le SJR est inhabituel. Vérifiez les deux montants sur votre notification de droits." };
+    return { erreur: null, alerte: null };
+  }
   function are(brut, x) {
     const aj = num(x.aj), jours = num(x.jours) || 30, sjr = num(x.sjr);
     if (!aj) return null;
@@ -302,30 +379,34 @@
   }
 
   // ---------------------------------------------------------------- contrôles de saisie, import, fusion
-  function verifierReel(x) {
-    const m = [];
-    for (const [k, l] of [["heures", "les heures payées"], ["brut", "le total brut"], ["ifc", "l'indemnité de fin de contrat"], ["cp", "les congés payés"]])
-      if (x[k] === "" || x[k] == null || !(Number(x[k]) >= 0)) m.push(`Indiquez ${l} (0 si aucun).`);
-    for (const k of ["netAvant", "netPaye"]) if (x[k] !== "" && x[k] != null && !(Number(x[k]) >= 0)) m.push("Montant net invalide.");
+  function erreursReel(x) {
+    const m = [], A = (k, t) => m.push({ k, t });
+    for (const [k, l] of [["heures", "les heures payées"], ["brut", "le total brut"], ["ifc", "l'indemnité de fin de contrat"], ["cp", "les congés payés"]]) {
+      if (x[k] === "" || x[k] == null) A(k, `Indiquez ${l}${k === "ifc" || k === "cp" ? " (0 si aucun montant)" : ""}.`);
+      else if (!(Number(x[k]) >= 0)) A(k, "Nombre illisible. Exemple : 157,30.");
+      else if ((k === "heures" || k === "brut") && !(Number(x[k]) > 0)) A(k, "Ce nombre doit être supérieur à 0.");
+    }
+    for (const k of ["netAvant", "netPaye"]) if (x[k] !== "" && x[k] != null && !(Number(x[k]) >= 0)) A(k, "Nombre illisible. Exemple : 120,45.");
     if (!m.length) {
-      if (!(x.brut > 0)) m.push("Le total brut doit être supérieur à 0.");
-      if (!(x.heures > 0)) m.push("Les heures payées doivent être supérieures à 0.");
-      if (x.ifc + x.cp >= x.brut) m.push("Les indemnités dépassent le total brut : vérifiez les montants.");
-      if (num(x.netAvant) > x.brut || (num(x.netAvant) && num(x.netPaye) > num(x.netAvant))) m.push("Le net est trop élevé par rapport au brut ou au net avant impôt.");
+      if (x.ifc + x.cp >= x.brut) A("brut", "La fin de contrat et les congés payés dépassent le total brut. Vérifiez ces trois montants.");
+      if (num(x.netAvant) > x.brut) A("netAvant", "Le net avant impôt ne peut pas dépasser le total brut.");
+      if (num(x.netPaye) > (num(x.netAvant) || x.brut)) A("netPaye", num(x.netAvant) ? "Le net payé ne peut pas dépasser le net avant impôt." : "Le net payé ne peut pas dépasser le total brut.");
     }
     return m;
   }
-  function verifierContrat(c, tous) {
-    const m = [];
-    if (!String(c.lieu || "").trim()) m.push("Indiquez l'employeur.");
-    if (!C.isIso(c.du)) m.push("Indiquez la date de début.");
-    if (c.au && !C.isIso(c.au)) m.push("Date de fin invalide.");
-    if (c.au && C.isIso(c.du) && c.au < c.du) m.push("La date de fin est avant la date de début.");
-    if (c.paiement && !/^\d{4}-(0[1-9]|1[0-2])$/.test(c.paiement)) m.push("Mois de paiement invalide (exemple : 2026-12).");
-    if (c.paiement && C.isIso(c.du) && c.paiement < mois(c.du)) m.push("Le mois de paiement est avant le début du contrat.");
-    if ((tous || []).some((x) => x.id !== c.id && x.numero && x.numero === c.numero && norm(x.lieu) === norm(c.lieu))) m.push("Ce numéro de contrat existe déjà.");
+  function erreursContrat(c, tous) {
+    const m = [], A = (k, t) => m.push({ k, t });
+    if (!String(c.lieu || "").trim()) A("lieu", "Indiquez l'employeur.");
+    if ((tous || []).some((x) => x.id !== c.id && x.numero && x.numero === c.numero && norm(x.lieu) === norm(c.lieu))) A("numero", "Ce numéro de contrat existe déjà.");
+    if (!C.isIso(c.du)) A("du", "Indiquez la date de début.");
+    if (c.au && !C.isIso(c.au)) A("au", "Date de fin invalide.");
+    else if (c.au && C.isIso(c.du) && c.au < c.du) A("au", "La date de fin est avant la date de début.");
+    if (c.paiement && !/^\d{4}-(0[1-9]|1[0-2])$/.test(c.paiement)) A("paiement", "Mois de paiement invalide (exemple : 2026-12).");
+    else if (c.paiement && C.isIso(c.du) && c.paiement < mois(c.du)) A("paiement", "Le mois de paiement est avant le début du contrat.");
     return m;
   }
+  const verifierReel = (x) => erreursReel(x).map((e) => e.t);
+  const verifierContrat = (c, tous) => erreursContrat(c, tous).map((e) => e.t);
   function validerPaie(x) { // structure d'un bloc « paie » venant d'un fichier
     if (x == null) return null;
     if (typeof x !== "object") return "Données de paie illisibles.";
@@ -372,6 +453,6 @@
   }
 
   const Paie = { VERSION, PROFIL, r2, ent, norm, normaliser, decaler, echeances, employeur, candidats, contratDe, libelle, segments, versionPour,
-    salaire, bulletin, net, ajuster, unites, bilan, comparer, are, texte, verifierReel, verifierContrat, validerPaie, validerProfil, importerProfil, fusionner };
+    salaire, bulletin, net, ajuster, unites, bilan, comparer, are, controleAre, ARE_MAX, ARE_CONFIRMER, SJR_MAX, totaux, texte, erreursReel, erreursContrat, verifierReel, verifierContrat, validerPaie, validerProfil, importerProfil, fusionner };
   if (typeof module !== "undefined" && module.exports) module.exports = Paie; else root.Paie = Paie;
 })(typeof window !== "undefined" ? window : globalThis);

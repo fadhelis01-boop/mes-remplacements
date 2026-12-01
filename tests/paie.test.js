@@ -103,8 +103,8 @@ eq("ARE non réglée", P.are(1000, {}), null);
 // affichage du reste de l'appli
 const aj = S([E({ id: "z", date: "2030-04-10", km: 10, frais: 5 }), E({ id: "w", date: "2030-04-11", lieu: "Autre" })]);
 const ca = P.ajuster(aj, C.calculer(aj, "2030-05-02"));
-eq("montants de l'appli", [ca.res.z.montant, ca.res.z.total, ca.res.w.montant], [157.3, 162.3, 200]);
-eq("sans profil : rien ne change", (() => { const x = { ...aj, paie: undefined }; return P.ajuster(x, C.calculer(x)).res.z.montant; })(), 200);
+eq("montants de l'appli", [ca.res.z.montant, ca.res.z.declarer, ca.res.z.total, ca.res.w.montant, ca.res.w.declarer], [157.3, 144.3, 162.3, 242, 222]);
+eq("sans profil : même total que l'onglet Paie", (() => { const x = { ...aj, paie: undefined }; return [P.ajuster(x, C.calculer(x)).res.z.montant, P.bilan(x, "2030-04", "2030-05-02").total.brut]; })(), [242, 484]);
 // saisies, import, fusion
 eq("bulletin valide", P.verifierReel(reel), []);
 for (const [t, x] of [["vide", {}], ["indemnités trop fortes", { ...reel, ifc: 150, cp: 60 }], ["net > brut", { ...reel, netAvant: 300 }], ["0 h", { ...reel, heures: 0 }]]) vrai("bulletin refusé : " + t, P.verifierReel(x).length);
@@ -123,6 +123,69 @@ const fu = P.fusionner({ profil, contrats: [{ ...k1, reels: {} }] }, { contrats:
 eq("fusion", [fu.contrats.length, !!fu.contrats[0].reels["2030-04"], Object.keys(fu.declarations)], [2, true, ["2030-03"]]);
 vrai("sauvegarde abîmée refusée", P.validerPaie({ contrats: [{ id: "q" }] }));
 eq("ancienne sauvegarde sans paie acceptée", P.validerPaie(undefined), null);
+
+// ---- prêt à recopier ou non
+const AU = "2030-05-02", etat = (st, mk, t) => { const x = P.bilan(st, mk || "2030-04", t || AU); return [x.etat, x.pret]; };
+eq("mois complet : prêt", etat(S([E({ date: "2030-04-10" })], [K({})])), ["pret", true]);
+eq("sans contrat : pas prêt", etat(S([E({ date: "2030-04-10" })])), ["incomplet", false]);
+eq("sans taux (0 €) : pas prêt", etat({ ...S([E({ date: "2030-04-10", lieu: "Autre" })], [K({ lieu: "Autre" })]), settings: { ...C.DEFAULT_SETTINGS } }), ["incomplet", false]);
+const mixte = { ...S([E({ date: "2030-04-10", lieu: "Autre", taux: 15 }), E({ date: "2030-04-11", lieu: "Autre" })], [K({ lieu: "Autre" })]), settings: { ...C.DEFAULT_SETTINGS } };
+eq("une seule intervention sans taux : pas prêt", etat(mixte), ["incomplet", false]);
+vrai("intervention sans taux signalée", al(P.bilan(mixte, "2030-04", AU).points, "sans taux"));
+const trou = S([E({ date: "2030-04-10" }), E({ date: "2030-04-20" })], [K({})], { profil: { ...profil, versions: [V, { ...V, du: "2030-04-15", point: 0, smic: 0, revalo: 0 }] } });
+vrai("barème vide pour une partie du mois", al(P.bilan(trou, "2030-04", AU).points, "Barème incomplet"));
+eq("mois en cours : pas prêt", etat(S([E({ date: "2030-04-10" })], [K({})]), "2030-04", "2030-04-30"), ["encours", false]);
+eq("mois vide : pas prêt", etat(S([])), ["vide", false]);
+eq("prévu oublié : pas prêt", etat(S([E({ date: "2030-04-10", statut: "Prévu" })], [K({})])), ["incomplet", false]);
+// ---- ARE
+const A = { are: { aj: 50, sjr: 0, jours: 30 } }, areDe = (st, mk, t) => { const x = P.bilan(st, mk || "2030-04", t || AU); return [x.areEtat, x.are && x.are.montant]; };
+eq("ARE d'un mois complet", areDe(S([E({ date: "2030-04-10" })], [K({})], A)), ["ok", 1400]);
+eq("pas d'ARE : mois en cours", areDe(S([E({ date: "2030-04-10" })], [K({})], A), "2030-04", "2030-04-30"), ["encours", null]);
+eq("pas d'ARE : mois futur", areDe(S([], [], A), "2031-03"), ["encours", null]);
+eq("pas d'ARE : journée sans heures", areDe(S([E({ date: "2030-04-10", mode: "jour", heures: "", jours: 1 })], [K({})], A)), ["incomplet", null]);
+eq("pas d'ARE : prévu oublié", areDe(S([E({ date: "2030-04-10", statut: "Prévu" })], [K({})], A)), ["incomplet", null]);
+eq("pas d'ARE : mois vide non confirmé", areDe(S([], [], A)), ["vide", null]);
+const D0 = { "2030-04": { date: "2030-05-01", lignes: [], maj: 1 } };
+eq("ARE : mois sans travail confirmé", areDe(S([], [], { ...A, declarations: D0 })), ["ok", 1500]);
+eq("pas d'ARE : travail déclaré mais absent de l'appli", areDe(S([], [], { ...A, declarations: { "2030-04": { date: "2030-05-01", lignes: [L], maj: 1 } } })), ["vide", null]);
+eq("ARE mensuelle déjà enregistrée : refusée", areDe(S([E({ date: "2030-04-10" })], [K({})], { are: { aj: 1500, jours: 30 } })), ["invalide", null]);
+eq("contrôle des montants ARE", [{ aj: 1500 }, { aj: 50, sjr: 2500 }, { aj: 90, sjr: 60 }, { aj: 50, sjr: 88 }, {}].map((x) => !!P.controleAre(x).erreur), [true, true, true, false, false]);
+vrai("écart inhabituel signalé", P.controleAre({ aj: 20, sjr: 90 }).alerte);
+// ---- mêmes chiffres dans tous les écrans
+const tot = (st, pre) => { const k = P.ajuster(st, C.calculer(st, AU)); return { k, t: P.totaux(st, k, pre || "2030-04") }; };
+const som = (k, f) => C.arrondi(Object.values(k.res).reduce((t, x) => t + (x[f] || 0), 0));
+const mel = S([E({ id: "q1", date: "2030-04-10", heures: 7 }), E({ id: "q2", date: "2030-04-11", heures: 3.33 }), E({ id: "q3", date: "2030-04-12", heures: 5.1, frais: 4 })],
+  [K({ id: "est" , du: "2030-04-09", au: "2030-04-20" }), K({ id: "bul", du: "2030-04-01", au: "2030-04-05", reels: { "2030-04": { ...reel, netPaye: "" } } })]);
+let z = tot(mel), bz = P.bilan(mel, "2030-04", AU);
+eq("Synthèse = Paie", [z.t.heures, z.t.brut, z.t.declarer], [bz.total.heures, bz.total.brut, bz.total.declarer]);
+eq("somme du Journal = unité estimée, au centime", [som(z.k, "montant"), som(z.k, "declarer")], [bz.unites.find((u) => u.id === "est").brut, bz.unites.find((u) => u.id === "est").declarer]);
+eq("frais à part du brut", [z.t.frais, z.t.total], [4, C.arrondi(z.t.brut + 4)]);
+eq("année = somme des mois", tot(mel, "2030-").t.total, z.t.total);
+eq("total par employeur", [z.t.employeurs.length, z.t.employeurs[0].total], [1, z.t.total]);
+// bulletin : montants réels, répartis selon les heures saisies
+const bu = S([E({ id: "b1", date: "2030-04-10", heures: 4 }), E({ id: "b2", date: "2030-04-11", heures: 8 })], [K({ reels: { "2030-04": reel } })]);
+z = tot(bu);
+eq("bulletin réparti", [som(z.k, "montant"), som(z.k, "declarer"), z.k.res.b1.source], [200, 185, "bulletin"]);
+eq("bulletin payé : rien ne reste à payer", [z.t.paye, z.t.reste, z.k.res.b1.payeBulletin], [200, 0, true]);
+bu.entries.pop(); z = tot(bu);
+eq("saisies incomplètes : le total reste celui du bulletin", [z.t.heures, z.t.brut, z.k.res.b1.montant, z.t.provisoire], [12, 200, 66.67, true]);
+// payé, en partie ou en totalité
+const pa = S([E({ date: "2030-04-10", paye: true }), E({ date: "2030-04-11" })], [K({})]); z = tot(pa);
+eq("une intervention payée sur deux", [z.t.brut, z.t.paye, z.t.reste], [314.6, 157.3, 157.3]);
+pa.entries[1].paye = true; eq("tout payé", tot(pa).t.reste, 0);
+// nuit de fin de mois : les deux mois ensemble donnent bien 8 h
+const nu = S([E({ id: "nu", mode: "horaires", date: "2030-04-30", debut: "22:00", fin: "06:00" })], [K({ du: "2030-04-30", au: "2030-04-30" })]);
+eq("nuit répartie sur deux mois", [tot(nu).t.heures, tot(nu, "2030-05").t.heures, som(tot(nu).k, "montant")], [2, 6, C.arrondi(tot(nu).t.brut + tot(nu, "2030-05").t.brut)]);
+// heures déjà comprises dans deux bulletins
+const co = S([E({ id: "co", date: "2030-04-08" })], [{ ...c1, reels: r12 }, { ...c2, reels: r12 }]); z = tot(co);
+eq("heures déjà dans les bulletins", [z.k.res.co.montant, z.k.res.co.couvert, z.t.heures, z.t.provisoire], [0, true, 24, true]);
+eq("prévu : estimé, mais pas compté", (() => { const q = tot(S([E({ id: "pv", date: "2030-04-10", statut: "Prévu" })], [K({})])); return [q.k.res.pv.montant, q.t.brut]; })(), [157.3, 0]);
+eq("annulé : frais comptés", tot(S([E({ date: "2030-04-10", statut: "Annulé", frais: 6 })], [])).t.total, 6);
+vrai("colonnes de l'export alignées", (() => { const l = C.csv(mel, tot(mel).k).split("\r\n"); return l.every((x) => x.split(";").length === l[0].split(";").length); })());
+// ---- erreurs rattachées au bon champ
+eq("erreurs du bulletin par champ", P.erreursReel({ heures: "", brut: NaN, ifc: 0, cp: 0 }).map((x) => x.k), ["heures", "brut"]);
+eq("net trop élevé", P.erreursReel({ ...reel, netAvant: "", netPaye: 300 }).map((x) => x.k), ["netPaye"]);
+eq("erreurs du contrat par champ", P.erreursContrat({ lieu: "", du: "2030-04-10", au: "2030-04-01" }, []).map((x) => x.k), ["lieu", "au"]);
 
 console.log(`${ok} réussis, ${ko} échoués`);
 process.exit(ko ? 1 : 0);

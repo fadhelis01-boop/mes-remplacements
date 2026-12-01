@@ -401,7 +401,7 @@
     const num = (x) => (x === "" || x == null ? "" : String(x).replace(".", ","));
     const head = ["Date", "Lieu / employeur", "Personne remplacée", "Poste / motif", "Statut", "Début", "Fin", "Pause (min)",
       "Heures saisies", "Jours saisis", "Km", "Autres frais", "Taux spécifique", "Payé ?", "Date de paiement", "Commentaire",
-      "Type de jour", "Heures", "dont nuit", "Jours comptés", "Rémunération brute", "Frais", "Total", "Alertes"];
+      "Type de jour", "Heures", "dont nuit", "Jours comptés", "Total brut (indemnités comprises)", "Dont à déclarer", "Source", "Frais", "Total brut + frais", "Alertes"];
     const rows = [head.join(sep)];
     const list = (state.entries || []).slice().sort((a, b) => (a.date + (a.debut || "")).localeCompare(b.date + (b.debut || "")));
     for (const e of list) {
@@ -410,8 +410,8 @@
         dateCourte(e.date), e.lieu, e.personne, e.motif, e.statut,
         e.mode === "horaires" ? e.debut : "", e.mode === "horaires" ? e.fin : "", e.mode === "horaires" ? (e.pause || "") : "",
         e.mode === "heures" ? num(r.m.dur) : "", e.jours == null ? "" : num(e.jours), num(e.km || ""), num(e.frais || ""), num(e.taux || ""),
-        e.paye ? "Oui" : "Non", e.datePaie && isIso(e.datePaie) ? dateCourte(e.datePaie) : "", e.commentaire,
-        r.ferie ? `Férié (${r.ferie})` : r.type, num(r.m.dur), num(r.m.nuit), num(r.jours), num(r.montant), num(r.frais), num(r.total),
+        (e.paye || r.payeBulletin) ? "Oui" : "Non", e.datePaie && isIso(e.datePaie) ? dateCourte(e.datePaie) : "", e.commentaire,
+        r.ferie ? `Férié (${r.ferie})` : r.type, num(r.m.dur), num(r.m.nuit), num(r.jours), num(r.montant), r.declarer == null ? "" : num(r.declarer), r.source || "", num(r.frais), num(r.total),
         r.alertes.join(" "),
       ].map(q).join(sep));
     }
@@ -441,11 +441,61 @@
     return { state: { ...local, entries: [...map.values()], lieux, indispo }, ajout, maj };
   }
 
+  // ---------------------------------------------------------------- appli ouverte deux fois
+  // Fusion à trois : « base » = dernière version commune, « mien » = cette fenêtre, « autre » = l'autre fenêtre.
+  // Une modification l'emporte sur une suppression. Sans base, rien n'est supprimé (simple réunion).
+  const CLES = { entries: (x) => x.id, contrats: (x) => x.id, lieux: (x) => x.id, versions: (x) => x.du, indispo: (x) => `${x.du}|${x.au}|${x.motif || ""}` };
+  const BLOCS = ["entries", "reels", "declarations"]; // leurs éléments ne sont jamais mélangés champ par champ
+  const objet = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+  const canon = (x) => JSON.stringify(x, (k, v) => (objet(v) ? Object.fromEntries(Object.keys(v).sort().map((z) => [z, v[z]])) : v));
+  const pareil = (a, b) => a === b || canon(a) === canon(b);
+  function fusion3(base, mien, autre, conflits, nom, bloc) {
+    if (pareil(mien, autre)) return mien;
+    if (pareil(mien, base)) return autre;
+    if (pareil(autre, base)) return mien;
+    if (mien === undefined) return autre;
+    if (autre === undefined) return mien;
+    if (bloc) {
+      if (conflits) conflits.push(nom);
+      const age = (x) => Number(x && (x.updatedAt || x.maj)) || 0;
+      return age(autre) > age(mien) ? autre : mien;
+    }
+    const enBloc = BLOCS.includes(nom);
+    if (CLES[nom] && Array.isArray(mien) && Array.isArray(autre)) {
+      const carte = (l) => new Map((Array.isArray(l) ? l : []).map((x) => [CLES[nom](x), x]));
+      const b = carte(base), m = carte(mien), a = carte(autre), out = [];
+      for (const k of new Set([...a.keys(), ...m.keys()])) {
+        const v = fusion3(b.get(k), m.get(k), a.get(k), conflits, `${nom}:${k}`, enBloc);
+        if (v !== undefined) out.push(v);
+      }
+      return out;
+    }
+    if (objet(mien) && objet(autre)) {
+      const b = objet(base) ? base : {}, out = {};
+      for (const k of new Set([...Object.keys(autre), ...Object.keys(mien)])) {
+        const v = fusion3(b[k], mien[k], autre[k], conflits, k, enBloc);
+        if (v !== undefined) out[k] = v;
+      }
+      return out;
+    }
+    return mien; // même réglage modifié des deux côtés : le dernier geste dans cette fenêtre
+  }
+  // « complet » contient-il un élément absent de « partiel » ?
+  function ilManque(complet, partiel, nom) {
+    if (CLES[nom] && Array.isArray(complet)) {
+      const p = new Map((Array.isArray(partiel) ? partiel : []).map((x) => [CLES[nom](x), x]));
+      return complet.some((x) => !p.has(CLES[nom](x)) || (nom === "contrats" && ilManque(x.reels || {}, p.get(CLES[nom](x)).reels || {}, "reels")));
+    }
+    if (!objet(complet)) return false;
+    if (nom === "reels" || nom === "declarations") return Object.keys(complet).some((k) => !objet(partiel) || !(k in partiel));
+    return Object.keys(complet).some((k) => ilManque(complet[k], objet(partiel) ? partiel[k] : undefined, k));
+  }
+
   const Core = {
     DEFAULT_SETTINGS, JOURS, JOURS_COURTS, MOIS, pad, isIso, dayNum, isoFromNum, addDays, weekday, mondayOf, todayIso, yearOf, monthKey,
     daysInMonth, dateLongue, dateCourte, paques, feries, ferie, typeJour, parseHeure, parseDuree, hm, plage, mesure, bloquants,
     calculer, isIndispo, syntheseMois, syntheseAnnee, parLieu, joursOuvres, semaines, datesPeriode, fmtNb, fmtH, fmtEur, fmtJ,
-    csv, validerSauvegarde, fusionner, lieuDe, tauxDe, nuitMinutes, arrondi: r2,
+    csv, validerSauvegarde, fusionner, lieuDe, tauxDe, nuitMinutes, arrondi: r2, fusion3, ilManque,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = Core; else root.Core = Core;
 })(typeof window !== "undefined" ? window : globalThis);
