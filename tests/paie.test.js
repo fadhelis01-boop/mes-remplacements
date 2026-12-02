@@ -1,5 +1,6 @@
 // Tests du moteur de paie, avec des chiffres entièrement fictifs : node tests/paie.test.js
 const C = require("../core.js"), P = require("../paie.js");
+const LEGAL = P.SMIC_LEGAL.splice(0); // les chiffres fictifs ci-dessous supposent un SMIC choisi dans le barème ; remis plus bas
 let ok = 0, ko = 0, n = 0;
 const eq = (nom, g, x) => { if (JSON.stringify(g) === JSON.stringify(x)) ok++; else { ko++; console.log(`ÉCHEC ${nom}\n  obtenu  : ${JSON.stringify(g)}\n  attendu : ${JSON.stringify(x)}`); } };
 const vrai = (nom, g) => eq(nom, !!g, true);
@@ -246,6 +247,26 @@ eq("calendrier bien formé", [ics.endsWith("END:VCALENDAR\r\n"), ics.split("\r\n
 vrai("mois de paie invalide refusé", P.validerPaie({ contrats: [K({ paiements: { "2030-04": "bientôt" } })] }));
 vrai("jours d'ARE invalides refusés", P.validerPaie({ are: { parMois: { "2030-04": 45 } } }));
 eq("jours d'ARE fusionnés", P.fusionner({ are: { aj: 50, parMois: { "2030-04": 10 } } }, { are: { parMois: { "2030-03": 5, "2030-04": 20 } } }).are.parMois, { "2030-03": 5, "2030-04": 10 });
+
+// ======== version 2.4 : SMIC légal et travail prévu
+P.SMIC_LEGAL.push(...LEGAL);
+const pl = { ...P.PROFIL, actif: true, nom: "Foyer", ifc: 0.1, cp: 0.1, versions: [{ ...P.VERSION, du: "2026-01-01", point: 4, coef: 300, base: 151.67, smic: 12, sujetion: 0 }] };
+const h1 = (d) => P.bulletin(pl, [{ date: d, h: 10, dim: 0, nuit: 0 }]).smic;
+eq("SMIC légal appliqué à partir du 1er décembre 2026 seulement", [h1("2026-11-30"), h1("2026-12-01")], [P.r2(120 - P.r2(300 * 4 / 151.67 * 10)), P.r2(125.1 - P.r2(300 * 4 / 151.67 * 10))]);
+eq("barème plus haut que le SMIC légal : gardé", P.bulletin({ ...pl, versions: [{ ...pl.versions[0], smic: 13 }] }, [{ date: "2026-12-05", h: 10, dim: 0, nuit: 0 }]).smic, P.r2(130 - P.r2(300 * 4 / 151.67 * 10)));
+eq("salaire par heure tiré d'un bulletin : pas de SMIC ajouté", P.bulletin({ ...pl, versions: [{ ...P.VERSION, du: "2026-01-01", horaire: 13 }] }, [{ date: "2026-12-05", h: 10, dim: 0, nuit: 0 }]).brut, P.r2(130 * 1.1 * 1.1 + 0.0001));
+eq("un même bulletin à cheval sur la hausse", P.bulletin(pl, [{ date: "2026-11-30", h: 10, dim: 0, nuit: 0 }, { date: "2026-12-01", h: 10, dim: 0, nuit: 0 }]).smic, P.r2(h1("2026-11-30") + h1("2026-12-01")));
+const sv24 = { settings: { taux: 0 }, entries: [], paie: { profil: pl, contrats: [K({ id: "kp", lieu: "Foyer", du: "2030-04-01", au: "2030-04-30" })] } };
+sv24.entries = [E({ id: "a1", date: "2030-04-10", lieu: "Foyer", contratId: "kp" }), E({ id: "a2", date: "2030-04-20", lieu: "Foyer", contratId: "kp", statut: "Prévu" }), E({ id: "a3", date: "2030-04-21", lieu: "Foyer", contratId: "kp", statut: "Prévu", aConfirmer: true }), E({ id: "a4", date: "2030-04-22", lieu: "Foyer", contratId: "kp", statut: "Annulé" })];
+const pv = P.prevision(sv24, "2030-04-15");
+eq("prévision : fait + prévu, annulé exclu", pv.map((u) => [u.heures, u.heuresPrevues, u.incertaines, u.profil]), [[30, 20, 10, true]]);
+eq("prévision : montant du mois complet", pv[0].brut, P.bulletin(pl, [{ date: "2030-04-10", h: 30, dim: 0, nuit: 0 }]).brut);
+eq("la déclaration n'utilise jamais le prévu", P.bilan(sv24, "2030-04", "2030-05-02").total.heures, 10);
+eq("aucun prévu : aucune prévision", P.prevision({ ...sv24, entries: sv24.entries.slice(0, 1) }, "2030-04-15"), []);
+const tc = P.totalContrat(sv24, "kp", "2030-04-15");
+eq("total du contrat", [tc.heures, tc.prevu, tc.incertain, tc.reel, tc.brut === pv[0].brut], [30, true, true, false, true]);
+sv24.paie.contrats[0].reels = { "2030-04": { heures: 30, brut: 500, ifc: 40, cp: 44, netAvant: 380, netPaye: 360 } };
+eq("bulletin reçu : il fait foi", (({ brut, reel }) => [brut, reel])(P.totalContrat(sv24, "kp", "2030-04-15")), [500, true]);
 
 console.log(`${ok} réussis, ${ko} échoués`);
 process.exit(ko ? 1 : 0);

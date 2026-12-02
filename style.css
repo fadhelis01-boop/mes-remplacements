@@ -355,3 +355,7 @@ small { font-size: max(12px, .8125rem); }
 .p-ligne.fini { border-left-color: var(--ligne); color: var(--doux); }
 .p-vide { margin: 8px 0; color: var(--doux); overflow-wrap: anywhere; } .p-vide strong { color: var(--rouge); }
 #champ-conf[hidden] { display: none; }
+
+.tab tr.prevue td { color: var(--doux); }
+.tab tr.prevue td b { color: var(--orange); }
+.contrat small { display: block; }

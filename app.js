@@ -2,18 +2,18 @@
 (function () {
   "use strict";
   // Page ou moteurs gardés en cache par une ancienne version : on recharge d'abord les bons fichiers
-  if (!window.Core || window.Core.MOTEUR !== "2.3.0" || !window.Paie || !window.Paie.aFaire || !window.Coffre || !window.Guide || !window.Planning) {
+  if (!window.Core || window.Core.MOTEUR !== "2.4.0" || !window.Paie || !window.Paie.aFaire || !window.Coffre || !window.Guide || !window.Planning || !window.Paie.prevision) {
     if (window.__relance) return;
     window.__relance = true;
     ["core.js", "paie.js", "coffre.js", "guide.js", "planning.js", "app.js"].reduce((p, f) => p.then(() => new Promise((ok, non) => {
-      const el = document.createElement("script"); el.src = f + "?v=2.3.0"; el.onload = ok; el.onerror = non; document.body.appendChild(el);
+      const el = document.createElement("script"); el.src = f + "?v=2.4.0"; el.onload = ok; el.onerror = non; document.body.appendChild(el);
     })), Promise.resolve()).catch(() => { document.querySelector("#vue").textContent = "Mise à jour incomplète. Vérifiez la connexion, puis rouvrez l'appli."; });
     return;
   }
   const C = window.Core, Paie = window.Paie, Coffre = window.Coffre, Guide = window.Guide, Planning = window.Planning;
   const calculer = (st) => Paie.ajuster(st, C.calculer(st));
   const KEY = "suivi-remplacements.v1";
-  const VERSION = "2.3.0";
+  const VERSION = "2.4.0";
   const $ = (s, r) => (r || document).querySelector(s);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -474,6 +474,21 @@
     return `<button type="button" class="p-ligne ${x.incertain && !fini ? "incertain" : ""} ${fini ? "fini" : ""}" data-edit="${esc(x.e.id)}"><b>${heuresDe(x)}</b>${finLendemain(x) ? `<small>${finLendemain(x)}</small>` : ""}
       <span>${esc(x.e.lieu || "Lieu non noté")}${x.duree ? ` · ${C.fmtH(x.duree)}` : ""}</span>${badge || x.notes.length ? `<span class="badges">${badge ? `<span class="badge ${x.incertain && !fini ? "prevu" : fini ? "gris" : "paye"}">${badge}</span>` : ""}${x.notes.map((t) => `<span class="badge alerte">${esc(t)}</span>`).join("")}</span>` : ""}</button>`;
   }
+  // Ce que le travail prévu devrait rapporter, par mois de paie (estimation, jamais utilisée pour la déclaration)
+  let cachePrev = { cle: "", l: [] };
+  function paiesAVenir() {
+    const cle = `${gen}|${C.todayIso()}`;
+    if (cachePrev.cle !== cle) cachePrev = { cle, l: Paie.prevision(state).filter((u) => !u.reel) };
+    const l = cachePrev.l; if (!l.length) return "";
+    const parMois = new Map(); for (const u of l) parMois.set(u.paiement, [...(parMois.get(u.paiement) || []), u]);
+    const E = C.fmtEur;
+    return pli("plan-argent", "Ce que le travail prévu devrait rapporter", [...parMois.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([mk, us]) => {
+      const net = us.reduce((t, u) => t + (u.netPaye || 0), 0), sansNet = us.some((u) => u.netPaye == null);
+      return `<div class="p-jourbloc"><h4>Paie de ${nomMois(mk)}${us.some((u) => u.paieAConfirmer) ? " (date à confirmer)" : ""}</h4>${us.map((u) => `<p><b>${esc(u.nom)}</b>, ${esc(u.titre)}, ${dates(u)} : ${C.fmtH(u.heures)}${u.heures > u.heuresPrevues ? ` dont ${C.fmtH(u.heuresPrevues)} prévues` : ""}${u.incertaines ? ` (${C.fmtH(u.incertaines)} à confirmer)` : ""}<br>≈ <strong>${E(u.brut)} brut</strong>${u.netPaye != null ? `, soit ≈ <strong>${E(u.netPaye)} net</strong>` : ""}${u.profil ? "" : " · taux habituel"}</p>${u.alertes.length ? `<ul class="al">${u.alertes.map((a) => `<li><b>À vérifier :</b> ${esc(a.t)}</li>`).join("")}</ul>` : ""}${u.sansHeures ? `<p class="aide">${u.sansHeures} jour(s) sans horaire comptent 0 h.</p>` : ""}`).join("")}
+        ${us.length > 1 ? `<p>Total : ≈ ${E(net)} net${sansNet ? " sans compter un autre employeur" : ""}.</p>` : ""}</div>`;
+    }).join("") + `<p class="aide">Estimations avec vos règles de paie, en comptant le travail prévu comme fait. Elles comprennent la prime de fin de contrat et les congés payés. Elles ne tiennent pas compte des heures de nuit, de la mutuelle ni d'un changement de taux d'impôt. Le bulletin fait foi.</p>`,
+      { info: `≈ ${E(l.reduce((t, u) => t + (u.netPaye || 0), 0))} net` });
+  }
   function planBas(p) {
     const jours = p.jours(7 * ui.semaines - (C.weekday(p.today) - 1)), lundi = C.mondayOf(p.today); // semaines entières, du lundi au dimanche
     let h = `<h2 class="sous-titre">Planning jour par jour</h2>`;
@@ -505,6 +520,7 @@
       vider();
       h += "</section>";
     }
+    h += paiesAVenir();
     const loin = jours.length ? p.apres(jours[jours.length - 1].date) : [];
     if (loin.length) h += `<p class="aide centre">${loin.length} remplacement${loin.length > 1 ? "s" : ""} plus tard. Le premier est ${C.dateLongue(loin[0].date)}${loin[0].incertain ? " (à confirmer)" : ""}.</p>`;
     h += `<button type="button" class="btn sec plein" data-act="planPlus">Voir 4 semaines de plus</button>
@@ -707,6 +723,7 @@
         if (a.couvert) html += `<li>Ces heures sont déjà comprises dans vos bulletins. Elles ne sont pas comptées une deuxième fois.</li>`;
         else if (a.montant) html += `<li>Total brut ${a.bulletin ? "selon le bulletin" : "estimé"} : <strong>${C.fmtEur(a.montant)}</strong>${d.statut === "Effectué" ? `, dont <strong>${C.fmtEur(a.declarer)}</strong> à déclarer` : ""}</li>`;
         if (a.frais) html += `<li>Frais : ${C.fmtEur(a.frais)}</li>`;
+        if (d.lieu.trim() && d.statut !== "Annulé") { const emp = Paie.employeur(state.paie, d.lieu); html += emp.profil ? `<li>Calculé avec les règles de <strong>${esc(state.paie.profil.nom || "votre employeur")}</strong>.</li>` : state.paie.profil.actif ? `<li>Calculé avec votre taux habituel, et non avec les règles de ${esc(state.paie.profil.nom || "votre profil")}. Si c'est le même employeur, ajoutez ce nom dans Réglages → Mon employeur et ma paie.</li>` : ""; }
         if (!a.montant && !a.couvert && d.statut !== "Annulé") html += `<li class="aide">Indiquez votre taux horaire dans Réglages pour voir les montants.</li>`;
         html += `</ul>`;
       }
@@ -1055,14 +1072,18 @@
 
     // argent attendu
     const attendu = b.paye.provisoire || b.paye.aConfirmer;
+    const prv = Paie.prevision(state).filter((u) => u.paiement === mk && !u.reel), pvNet = prv.reduce((t, u) => t + (u.netPaye || 0), 0);
+    const lignePrevue = (u) => `<tr class="prevue"><td>${esc(u.titre)}<br><small>${dates(u)} · <b>prévu${u.incertaines ? ", en partie à confirmer" : ""}</b>${u.paieAConfirmer ? " · date de paie à confirmer" : ""}</small></td><td>${euro(u.brut)}</td><td>${u.netPaye == null ? "–" : euro(u.netPaye)}<br><small>estimé</small></td></tr>`;
+    const tablePrevue = prv.length ? `<h3>Si le travail prévu a lieu</h3><div class="defile" tabindex="0" role="region" aria-label="Tableau"><table class="tab paie"><thead><tr><th>Travail prévu</th><th>Brut</th><th>Net</th></tr></thead><tbody>${prv.map(lignePrevue).join("")}</tbody></table></div><p class="aide">Ces montants comprennent tout le travail du mois, déjà fait ou encore prévu. Ils ne sont pas ajoutés au total ci-dessus. Ils ne servent jamais pour la déclaration à France Travail.</p>` : "";
     html += `<h2 class="sous-titre">Pour aller plus loin</h2>` + pli("argent", `Argent attendu en ${M}`, `${b.payees.length ? `<div class="defile" tabindex="0" role="region" aria-label="Tableau"><table class="tab paie"><thead><tr><th>Travail</th><th>Brut</th><th>Net</th></tr></thead><tbody>
       ${b.payees.map((u) => `<tr><td>${esc(u.titre)}<br><small>${dates(u)}${u.mois !== mk ? ` · <b>à déclarer en ${C.MOIS[+u.mois.slice(5) - 1]}</b>` : ""}${u.paieAConfirmer ? " · <b>date de paie à confirmer</b>" : ""}</small></td><td>${euro(u.brut)}</td><td>${u.netPaye == null ? "–" : euro(u.netPaye)}${u.netReel ? "" : "<br><small>estimé</small>"}</td></tr>`).join("")}
       <tr class="tot"><td>Total</td><td>${euro(b.paye.brut)}</td><td>${net(b.paye.netPaye, b.paye.partiel)}</td></tr></tbody></table></div>
       ${b.paye.aConfirmer ? `<div class="boite orange">Au moins une date de paie est à confirmer. Ce total peut changer.</div>` : ""}
       ${b.paye.netAvant ? `<p class="aide">Net avant impôt : ${net(b.paye.netAvant, b.paye.partiel)}. Comparez le total avec vos virements.</p>` : ""}` : `<p>Aucune paie attendue ce mois-ci.</p>`}
       ${b.paye.partiel ? `<p class="aide">« + » : le net d'un autre employeur n'est pas compris.</p>` : ""}
+      ${tablePrevue}
       <p class="aide">${p.profil.actif && p.profil.cloture ? `Dans votre profil, un contrat terminé après le ${p.profil.cloture} est prévu sur la paie suivante. Faites confirmer cette règle par la paie ou changez le mois dans le contrat.` : "Vous pouvez changer le mois de paie dans chaque contrat."}</p>`,
-      { info: b.payees.length ? `${net(b.paye.netPaye, b.paye.partiel)}${attendu ? " (provisoire)" : ""}` : "Rien de prévu" });
+      { info: b.payees.length ? `${net(b.paye.netPaye, b.paye.partiel)}${attendu ? " (provisoire)" : ""}${prv.length ? ` + ${euro(pvNet)} prévus` : ""}` : prv.length ? `${euro(pvNet)} si le prévu a lieu` : "Rien de prévu" });
 
     // ARE
     const ouvrir = `<button type="button" class="btn sec plein" data-act="aller" data-val="reglages">Ouvrir les réglages</button>`, ctl = b.areControle;
@@ -1090,7 +1111,8 @@
       <p class="aide">Le net réel peut varier selon le plafond de la Sécurité sociale, la mutuelle et le taux d'impôt.</p>`, { info: t.brut ? `${euro(t.brut)} brut${pv}` : "" });
 
     const cs = p.contrats.slice().sort((x, y) => y.du.localeCompare(x.du));
-    html += pli("contrats", "Mes contrats", `${cs.map((c) => `<button type="button" class="contrat" data-act="contrat" data-val="${esc(c.id)}"><span><b>${esc(Paie.libelle(c))}</b><small>${esc(c.lieu)}</small></span><span>${D(c.du)}${c.au ? (c.au !== c.du ? ` → ${D(c.au)}` : "") : " → en cours"}</span></button>`).join("") || `<p>Aucun contrat enregistré.</p>`}
+    const totC = (c) => { const x = Paie.totalContrat(state, c.id); return x.mois.length ? `<small>${x.reel ? "Bulletin" : "≈"} ${euro(x.brut)} brut${x.netPaye != null ? ` · ${x.reel ? "" : "≈ "}${euro(x.netPaye)} net` : ""}${x.prevu ? (x.incertain ? " · prévu, en partie à confirmer" : " · avec le prévu") : ""}</small>` : ""; };
+    html += pli("contrats", "Mes contrats", `${cs.map((c) => `<button type="button" class="contrat" data-act="contrat" data-val="${esc(c.id)}"><span><b>${esc(Paie.libelle(c))}</b><small>${esc(c.lieu)}</small>${totC(c)}</span><span>${D(c.du)}${c.au ? (c.au !== c.du ? ` → ${D(c.au)}` : "") : " → en cours"}</span></button>`).join("") || `<p>Aucun contrat enregistré.</p>`}
       <div class="avec-mot"><button type="button" class="btn sec plein" data-act="contrat" data-val="">Ajouter un contrat</button>${motBtn("contrat")}</div>`, { info: cs.length ? String(cs.length) : "Aucun" });
     return html;
   }
@@ -1474,6 +1496,7 @@
       <p>Le grand encadré montre votre prochain remplacement sans « à confirmer », même s'il commence dans quelques minutes. Pendant un remplacement, l'appli affiche aussi son heure de fin.</p>
       <p><strong>À confirmer :</strong> si l'employeur n'a pas encore confirmé, cochez « Pas encore confirmé par l'employeur » dans Saisir. Ce remplacement sera affiché à part. Touchez « C'est confirmé » dès que vous avez sa réponse.</p>
       <p><strong>Rien de noté :</strong> vous n'êtes pas forcément libre. Vérifiez vos messages et vos contrats. L'appli signale les contrats sans horaire à venir, mais pas les jours oubliés si d'autres jours sont déjà notés.</p>
+      <p><strong>Combien je vais gagner :</strong> la partie « Ce que le travail prévu devrait rapporter » estime le brut et le net de vos remplacements prévus, avec le mois de paie probable. Les remplacements à confirmer sont signalés. Ces estimations ne servent jamais pour la déclaration à France Travail. Le SMIC légal est appliqué automatiquement si votre barème est plus bas. Un nouveau barème est encore nécessaire si la valeur du point ou votre coefficient change.</p>
       <p><strong>Après le travail :</strong> touchez « Fait comme prévu », « Modifier » ou « Annulé ». Un remplacement resté « Prévu » ne compte pas dans votre fin de mois.</p>
       <p>Le planning signale les horaires qui se chevauchent, un repos de moins de 11 h et le travail pendant une indisponibilité. Vérifiez que la date et l'heure de l'appareil sont justes. En voyage dans un autre fuseau horaire, le temps restant affiché peut être faux.</p>`)
     + P("mots", "Comprendre les mots", Object.entries(Guide.MOTS).sort((a, b) => a[1].t.localeCompare(b[1].t, "fr")).map(([k, m]) => pli("mot-" + k, m.t, motTexte(k))).join(""))

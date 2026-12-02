@@ -83,11 +83,21 @@
     const ifc = r2(x.salaire * tIfc), cp = r2((x.salaire + ifc) * tCp);
     return { ...x, ifc, cp, brut: r2(x.salaire + ifc + cp), declarer: r2(x.salaire + cp) };
   }
+  // SMIC horaire brut légal (métropole), daté. Le barème n'est jamais calculé en dessous.
+  // Mettre à jour à chaque revalorisation officielle. Source : décret n° 2026-1082 du 25 novembre 2026.
+  const SMIC_LEGAL = [{ du: "2026-12-01", h: 12.51 }];
+  const smicLegal = (iso) => { let x = 0; for (const s of SMIC_LEGAL) if (s.du <= iso) x = s.h; return x; };
+  // barème du jour, avec le SMIC légal s'il est plus élevé que celui du barème
+  function baremeDu(profil, iso) {
+    const v = versionPour(profil, iso), l = smicLegal(iso);
+    return num(v.smic) > 0 && !(num(v.horaire) > 0) && l > num(v.smic) ? { ...v, smic: l, smicAuto: true } : v;
+  }
   // parts : [{ date, h, dim, nuit }]
   function bulletin(profil, parts, avecIfc) {
-    const groupes = new Map();
+    const groupes = new Map(), cles = new Map();
     for (const q of parts) {
-      const v = versionPour(profil, q.date), g = groupes.get(v) || { h: 0, dim: 0, nuit: 0 };
+      const b = baremeDu(profil, q.date), k = `${b.du}|${b.smic}`; if (!cles.has(k)) cles.set(k, b);
+      const v = cles.get(k), g = groupes.get(v) || { h: 0, dim: 0, nuit: 0 };
       g.h += q.h; g.dim += q.dim; g.nuit += q.nuit; groupes.set(v, g);
     }
     const t = { base: 0, sujetion: 0, smic: 0, dimanche: 0, nuit: 0, revalo: 0, salaire: 0 };
@@ -253,7 +263,7 @@
       if (u.horsContrat) A(`${u.horsContrat} intervention(s) hors des dates du contrat choisi.`, true);
       if (c && !u.active && !u.prevues) A("Contrat sans heures ni bulletin ce mois-ci : complétez-le, ou n'en tenez pas compte si vous n'avez pas travaillé.", true);
       if (!u.reel && u.declarer && u.sansMontant) A(`${u.sansMontant} intervention(s) sans taux horaire : leur montant n'est pas compté.`, true);
-      if (!u.reel && u.emp.profil && u.declarer && u.parts.some((x) => x.h > 0 && !(salaire(versionPour(prof, x.date), 1, 0, 0).salaire > 0))) A("Barème incomplet pour une partie des heures : complétez-le dans Réglages.", true);
+      if (!u.reel && u.emp.profil && u.declarer && u.parts.some((x) => x.h > 0 && !(salaire(baremeDu(prof, x.date), 1, 0, 0).salaire > 0))) A("Barème incomplet pour une partie des heures : complétez-le dans Réglages.", true);
       if (u.active && !u.declarer) A("Montant nul : complétez le barème, le taux horaire ou le bulletin.", true);
       if (u.reel && !u.heures) A("Le bulletin n'indique aucune heure : complétez-le.", true);
       if (u.active && u.heures > 0 && u.heures < 1) A("Moins d'une heure : le formulaire n'accepte pas les minutes. Demandez à France Travail quoi saisir.");
@@ -268,6 +278,7 @@
           if (u.parts.some((x) => x.date.endsWith("-05-01") && x.h > 0)) A("1er mai : la règle légale n'est pas calculée. Demandez le montant à la paie.");
           const v = u.parts.length ? versionPour(prof, u.parts[0].date) : null;
           if (v && u.parts.some((x) => x.date < prof.versions[0].du)) A(`Travail antérieur au premier barème (${C.dateCourte(prof.versions[0].du)}) : vérifiez les valeurs de l'époque.`);
+          if (u.parts.some((x) => baremeDu(prof, x.date).smicAuto)) A(`SMIC légal de ${C.fmtEur(smicLegal(u.parts[u.parts.length - 1].date))} de l'heure appliqué automatiquement : votre barème indique un SMIC plus bas.`);
           if (v && u.mois.slice(0, 4) > v.du.slice(0, 4)) A(`Barème de ${v.du.slice(0, 4)} utilisé en ${u.mois.slice(0, 4)} : vérifiez le SMIC, le point et le coefficient.`);
         } else A("Autre employeur : estimation avec votre taux, plus les indemnités réglées. Vérifiez avec son bulletin.");
       }
@@ -388,6 +399,35 @@
     return [`France Travail, ${C.MOIS[m - 1]} ${y}`, ...b.lignes.map((l) =>
       `${l.nom}, ${l.titre.toLowerCase()} : du ${C.dateCourte(l.du)} au ${C.dateCourte(l.au)}, ${l.h} h, ${l.brut} € brut${l.estime ? " (estimé)" : ""}`),
     `Total de contrôle : ${b.total.hSaisies} h, ${b.total.saisi} €`].join("\n");
+  }
+
+  // ---------------------------------------------------------------- estimation du travail prévu
+  // Les remplacements « Prévus » comptés comme s'ils étaient faits. Ne sert jamais pour la déclaration.
+  function prevision(state, today) {
+    today = today || C.todayIso();
+    const ids = new Set(), incertains = new Set();
+    const entries = (state.entries || []).map((e) => {
+      if (e.statut !== "Prévu") return e;
+      ids.add(e.id); if (e.aConfirmer) incertains.add(e.id);
+      return { ...e, statut: "Effectué" };
+    });
+    if (!ids.size) return [];
+    const us = unites({ ...state, entries }, today);
+    return us.filter((u) => u.segs.some((g) => ids.has(g.id))).map((u) => {
+      const hp = r2(u.segs.filter((g) => ids.has(g.id)).reduce((t, g) => t + g.q.h, 0));
+      return { key: u.key, contrat: u.contrat, nom: u.nom, titre: u.titre, mois: u.mois, du: u.du, au: u.au, heures: u.heures, heuresPrevues: hp,
+        incertaines: r2(u.segs.filter((g) => incertains.has(g.id)).reduce((t, g) => t + g.q.h, 0)), brut: u.brut, declarer: u.declarer, netAvant: u.netAvant,
+        netPaye: u.netPaye, paiement: u.paiement, paieAConfirmer: !!u.paieAConfirmer || !!u.multi, reel: !!u.reel, profil: !!u.emp.profil, sansHeures: u.sansHeures,
+        alertes: u.alertes.filter((a) => !/mois de paie est à confirmer|plusieurs mois : demandez/.test(a.t)) };
+    });
+  }
+  // Tout ce qu'un contrat devrait rapporter : bulletins reçus, travail fait et travail prévu
+  function totalContrat(state, id, today) {
+    const sur = unites(state, today).filter((u) => u.contrat && u.contrat.id === id && u.active), pr = prevision(state, today).filter((u) => u.contrat && u.contrat.id === id);
+    const mois = new Map(); for (const u of sur) mois.set(u.mois, { ...u, prevu: false }); for (const u of pr) mois.set(u.mois, { ...u, prevu: true }); // le prévu complète le mois
+    const l = [...mois.values()], somme = (k) => r2(l.reduce((t, u) => t + (u[k] || 0), 0));
+    return { mois: l, heures: somme("heures"), brut: somme("brut"), declarer: somme("declarer"), netPaye: l.every((u) => u.netPaye != null) ? somme("netPaye") : null,
+      prevu: l.some((u) => u.prevu), reel: l.length > 0 && l.every((u) => u.reel), incertain: l.some((u) => u.incertaines > 0) };
   }
 
   // ---------------------------------------------------------------- limites des réglages
@@ -582,6 +622,6 @@
   }
 
   const Paie = { VERSION, PROFIL, r2, ent, norm, normaliser, decaler, echeances, employeur, candidats, contratDe, libelle, segments, versionPour,
-    salaire, bulletin, net, ajuster, unites, bilan, comparer, are, areDuMois, controleAre, LIMITES, controleValeur, exemple, profilDepuisBulletin, aFaire, agenda, deMois, ARE_MAX, ARE_CONFIRMER, SJR_MAX, totaux, texte, erreursReel, erreursContrat, verifierReel, verifierContrat, validerPaie, validerProfil, importerProfil, fusionner };
+    salaire, bulletin, net, ajuster, unites, bilan, comparer, are, areDuMois, controleAre, LIMITES, controleValeur, exemple, profilDepuisBulletin, aFaire, agenda, deMois, SMIC_LEGAL, smicLegal, baremeDu, prevision, totalContrat, ARE_MAX, ARE_CONFIRMER, SJR_MAX, totaux, texte, erreursReel, erreursContrat, verifierReel, verifierContrat, validerPaie, validerProfil, importerProfil, fusionner };
   if (typeof module !== "undefined" && module.exports) module.exports = Paie; else root.Paie = Paie;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -2,6 +2,7 @@
 
 Appli pour téléphone (iPhone et Android) et ordinateur : noter ses heures et jours de remplacement, y compris le week-end et les jours fériés, avec les totaux par mois et par année.
 
+- Estimation du brut et du net des remplacements prévus, par mois de paie, sans jamais les compter dans la déclaration. SMIC légal daté appliqué si le barème est plus bas (`SMIC_LEGAL` dans `paie.js`, à mettre à jour à chaque revalorisation).
 - S'ouvre sur le planning : remplacement en cours, prochain et suivant, remplacements à confirmer, contrats sans horaire et planning jour par jour.
 - Aucun compte, aucun serveur : les données restent sur l'appareil (stockage du navigateur). Sauvegarde et restauration par fichier dans Réglages.
 - Fonctionne hors connexion une fois ouverte (service worker), installable sur l'écran d'accueil.
